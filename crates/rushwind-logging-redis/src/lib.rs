@@ -62,7 +62,7 @@ impl LogPlugin for RedisPlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "redis");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(RedisHandle {
                 receiver: Some(receiver),
                 task: None,

@@ -58,7 +58,7 @@ impl LogPlugin for FluentPlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "fluent");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(FluentHandle {
                 receiver: Some(receiver),
                 task: None,

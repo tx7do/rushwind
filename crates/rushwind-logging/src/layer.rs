@@ -20,12 +20,23 @@ pub trait RecordSink: Send + Sync {
 /// Captures events into a [`RecordSink`].
 pub struct RecordLayer {
     sink: Arc<dyn RecordSink>,
+    redact_fields: Vec<String>,
 }
 
 impl RecordLayer {
     /// Builds the layer over one sink.
     pub fn new(sink: Arc<dyn RecordSink>) -> Self {
-        Self { sink }
+        Self {
+            sink,
+            redact_fields: Vec::new(),
+        }
+    }
+
+    /// Masks these top-level event fields before the sink receives the
+    /// record (`[REDACTED]`).
+    pub fn with_redact_fields(mut self, fields: Vec<String>) -> Self {
+        self.redact_fields = fields;
+        self
     }
 }
 
@@ -73,6 +84,14 @@ where
             })
             .unwrap_or_default();
         fields.extend(visitor.fields);
+        for field in &self.redact_fields {
+            if fields.contains_key(field) {
+                fields.insert(
+                    field.clone(),
+                    serde_json::Value::String("[REDACTED]".to_owned()),
+                );
+            }
+        }
 
         let metadata = event.metadata();
         self.sink.send(LogRecord {
@@ -114,12 +133,17 @@ pub fn allowed(metadata: &tracing::Metadata<'_>, level: LevelFilter, excluded: &
 pub fn record_layer(
     sink: Arc<dyn RecordSink>,
     extra_excluded: &[&str],
+    redact_fields: &[String],
 ) -> Box<dyn Layer<Registry> + Send + Sync> {
     let excluded: Vec<String> = extra_excluded
         .iter()
         .map(|target| (*target).to_owned())
         .collect();
-    Box::new(RecordLayer::new(sink).with_filter(filter_for(LevelFilter::TRACE, &excluded)))
+    Box::new(
+        RecordLayer::new(sink)
+            .with_redact_fields(redact_fields.to_vec())
+            .with_filter(filter_for(LevelFilter::TRACE, &excluded)),
+    )
 }
 
 #[cfg(test)]
@@ -167,6 +191,21 @@ mod tests {
         assert_eq!(record.fields["http.status"], 200);
         assert_eq!(record.fields["answer"], 42);
         assert_eq!(record.request_id(), Some("rid-1"));
+    }
+
+    #[test]
+    fn redacts_configured_fields_before_the_sink() {
+        let sink = Arc::new(MemorySink::default());
+        let subscriber = tracing_subscriber::registry()
+            .with(RecordLayer::new(sink.clone()).with_redact_fields(vec!["password".to_owned()]));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "app", password = "secret", ok = "yes", "login");
+        });
+
+        let records = sink.0.lock().expect("lock");
+        assert_eq!(records[0].fields["password"], "[REDACTED]");
+        assert_eq!(records[0].fields["ok"], "yes");
     }
 
     #[test]

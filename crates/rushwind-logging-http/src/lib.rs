@@ -63,7 +63,7 @@ impl LogPlugin for HttpPlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "http");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(HttpHandle {
                 receiver: Some(receiver),
                 task: None,

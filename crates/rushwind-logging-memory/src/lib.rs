@@ -83,7 +83,7 @@ impl LogPlugin for MemoryPlugin {
 
         let sink: Arc<dyn RecordSink> = Arc::new(MemorySink { store });
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: None,
         })
     }

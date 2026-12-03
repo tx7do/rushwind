@@ -63,7 +63,7 @@ impl LogPlugin for NatsPlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "nats");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(NatsHandle {
                 receiver: Some(receiver),
                 task: None,

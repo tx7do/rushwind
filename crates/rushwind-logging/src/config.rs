@@ -43,6 +43,10 @@ pub struct OutputConfig {
     pub level: LevelFilter,
     /// Event targets this output must never receive (prefix match).
     pub exclude_targets: Vec<String>,
+    /// Event field names whose values are masked before record sinks see
+    /// them (`[REDACTED]`). Format-only sinks (stdout/file) do not apply
+    /// this; use a collector for those.
+    pub redact_fields: Vec<String>,
     /// The plugin's own settings, as the YAML mapping that declared the
     /// output (common fields included; plugins ignore the keys they do
     /// not own).
@@ -61,6 +65,7 @@ impl OutputConfig {
             kind: "stdout".to_owned(),
             level: LevelFilter::INFO,
             exclude_targets: Vec::new(),
+            redact_fields: Vec::new(),
             settings: Value::Mapping(map),
         }
     }
@@ -110,11 +115,18 @@ impl<'de> Deserialize<'de> for OutputConfig {
                 serde_yaml::from_value::<Vec<String>>(value.clone()).map_err(de::Error::custom)?
             }
         };
+        let redact_fields = match mapping.get(Value::String("redact_fields".to_owned())) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(value) => {
+                serde_yaml::from_value::<Vec<String>>(value.clone()).map_err(de::Error::custom)?
+            }
+        };
 
         Ok(Self {
             kind,
             level,
             exclude_targets,
+            redact_fields,
             settings: value,
         })
     }
@@ -157,6 +169,16 @@ impl LoggingConfig {
             {
                 return Err(format!(
                     "logger.outputs[{index}] ({}): exclude_targets carries an empty entry",
+                    output.kind
+                ));
+            }
+            if output
+                .redact_fields
+                .iter()
+                .any(|field| field.trim().is_empty())
+            {
+                return Err(format!(
+                    "logger.outputs[{index}] ({}): redact_fields carries an empty entry",
                     output.kind
                 ));
             }
@@ -266,6 +288,7 @@ logger:
         assert_eq!(config.outputs[0].kind, "stdout");
         assert_eq!(config.outputs[0].level, LevelFilter::WARN);
         assert_eq!(config.outputs[1].exclude_targets, vec!["sqlx"]);
+        assert!(config.outputs[0].redact_fields.is_empty());
         let settings: serde_yaml::Value = config.outputs[1].settings.clone();
         assert_eq!(
             settings.get("dir").and_then(|v| v.as_str()),

@@ -72,7 +72,7 @@ impl LogPlugin for DatabasePlugin {
         }
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "database");
-        let layer = record_layer(sink, &["sqlx"]);
+        let layer = record_layer(sink, &["sqlx"], &output.redact_fields);
         Ok(PluginOutput {
             layer,
             handle: Some(Box::new(DatabaseHandle {

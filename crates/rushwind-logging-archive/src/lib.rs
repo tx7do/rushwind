@@ -80,7 +80,7 @@ impl LogPlugin for ArchivePlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "archive");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(ArchiveHandle {
                 receiver: Some(receiver),
                 task: None,

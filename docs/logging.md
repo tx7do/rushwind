@@ -83,6 +83,7 @@ logger:
       max_files: 14
     - kind: database
       level: warn
+      redact_fields: [password, token, authorization]
       table: runtime_logs   # 默认；应用可配自己的表名
       auto_create: true     # start 时建表+索引
       queue_capacity: 8192
@@ -131,6 +132,7 @@ logger:
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
 - 缺省 `logger.yaml` 由应用传入 `None`；存在但损坏 = 启动失败。
 - `RUST_LOG` 语义不变：未设=`info`，空串=全关，非法=回退 `info`；每路 `level` 只能收紧。
+- `redact_fields`（每路可选）在 record sinks（db/fluent/http/syslog/loki/otlp/journald/redis/memory/archive/nats）收到记录前，把同名字段值替换为 `[REDACTED]`；**stdout/file 的 fmt 输出不经过 RecordLayer，不适用**（用 collector 脱敏）。只匹配顶层字段名，不递归；message 不脱敏。
 
 ## 装配（bootstrap features）
 

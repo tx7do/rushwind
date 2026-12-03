@@ -61,7 +61,7 @@ impl LogPlugin for LokiPlugin {
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "loki");
         Ok(PluginOutput {
-            layer: record_layer(sink, &[]),
+            layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(LokiHandle {
                 receiver: Some(receiver),
                 task: None,
