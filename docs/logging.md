@@ -191,6 +191,9 @@ logging.shutdown().await;
 | `otlp` | OTLP/HTTP JSON `resourceLogs`；service.name/resource attributes、severity 映射、字段转 AnyValue |
 | `journald` | Unix 原生 journal 字段（PRIORITY/SYSLOG_IDENTIFIER/MESSAGE/RUSHWIND_*）；非 Unix 构建报错 |
 | `redis` | Redis Streams `XADD`，可选 `MAXLEN ~`，批量 pipeline |
+| `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
+| `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`；writer 用 `block_in_place`，需 multi-thread runtime |
+| `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
 
 ## 写一个 sink 插件
