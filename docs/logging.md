@@ -145,7 +145,8 @@ logger:
 - 缺省 `logger.yaml` 由应用传入 `None`；存在但损坏 = 启动失败。
 - `RUST_LOG` 语义不变：未设=`info`，空串=全关，非法=回退 `info`；每路 `level` 只能收紧。
 - `redact_fields`（每路可选）把同名字段值替换为 `[REDACTED]`：record sinks 在入队前脱敏；stdout/file 的 text 格式用自定义 `FormatFields`，JSON 格式用 `RedactingJson` 事件格式化器（同时脱敏 `span`/`spans` 里的字段）。只匹配顶层字段名，不递归；message 不脱敏。
-- 插件设置**拒绝未知键**（公共键 `kind`/`level`/`exclude_targets`/`redact_fields` 先剥离）：拼错字段名是启动错误，而不是静默忽略。
+- `label`（每路可选）是诊断与 `sink_stats()` 里的输出名；缺省等于 `kind`，同一 kind 多路时建议显式区分。
+- 插件设置**拒绝未知键**（公共键 `kind`/`label`/`level`/`exclude_targets`/`redact_fields` 先剥离）：拼错字段名是启动错误，而不是静默忽略。
 
 ## 装配（bootstrap features）
 
@@ -246,11 +247,16 @@ logging.shutdown().await;
     path_style: true                    # true 走 /bucket/key（MinIO）；false 走 bucket.host（AWS virtual-host）
     backfill: true                      # 启动时补传本地未标记文件
     retry_interval: 5m                  # 周期重扫未上传文件的间隔
+    delete_after_upload: false          # true 时成功上传后删除本地文件（对象键加 run 后缀）
+    server_side_encryption: AES256      # 可选：AES256 | aws:kms
+    sse_kms_key_id: ""                  # 可选：aws:kms 的 key id
     timeout: 10s
 ```
 
 - 对象键固定 `{prefix}/{归档文件名}`；`Content-Type` 按压缩格式给 `application/gzip` / `application/zstd` / `application/octet-stream`。
 - 成功上传后写 `<dir>/.uploaded/<文件名>` 标记；启动扫描（`backfill: true`）与每 `retry_interval` 的重扫只补传没有标记的文件，`max_files` 清理旧文件时一并删除标记。正在追加的活动文件不会被重扫上传。
+- `delete_after_upload: true` 时上传成功后删除本地文件；为避免重启后同名归档覆盖旧对象，对象键追加进程级 `.run_id` 后缀。
+- `server_side_encryption`（`AES256`/`aws:kms`）与 `sse_kms_key_id` 透传为 S3 SSE 头。单文件超过 5 GiB 会明确报错并保留本地文件（不做 multipart，用 `max_size_mb` 控制）。
 - 上传失败重试一次（200ms），仍失败则保留本地文件 + stderr 限频告警，等待下一轮重扫；停止时最后一个文件只给 2s 上传预算，超时同样保留本地、下次启动补传。
 - 本地文件不因上传删除，保留期仍由 `max_files` 管；不自动建桶、不做 multipart（单文件需低于 S3 PutObject 的 5GB 上限，用 `max_size_mb` 控制）。
 - 不跟随重定向：endpoint 与 `region` 不匹配时 AWS 的 301 会作为错误暴露，而不是把 PUT 重放。
@@ -258,15 +264,17 @@ logging.shutdown().await;
 
 ## 可观测性
 
-`rushwind_logging::sink_stats()`（bootstrap 重导出 `rushwind_bootstrap::logging::sink_stats`）返回所有存活队列型 sink 的 `SinkStats` 快照，按 `name` 排序：
+`rushwind_logging::sink_stats()`（bootstrap 重导出 `rushwind_bootstrap::logging::sink_stats`）返回所有存活 sink 的 `SinkStats` 快照，按 `label` 再按 `name` 排序：
 
 | 字段 | 含义 |
 |---|---|
-| `name` / `capacity` | sink kind 与队列容量 |
-| `queued` | 当前排队记录数（已入队 - 已取走） |
-| `enqueued` / `dropped` | 进程启动以来入队数 / 因队列满或关闭丢弃数 |
+| `name` / `label` | sink kind 与输出标签（`label` 缺省等于 kind；同名 kind 多路时建议显式设 `label`） |
+| `capacity` | 队列容量或非阻塞缓冲行数 |
+| `queued` | 当前排队记录数（仅队列型 sink；流式 sink 为 `null`） |
+| `enqueued` | 进程启动以来入队数（仅队列型 sink） |
+| `dropped` | 因队列/缓冲满而丢弃的记录数 |
 
-只覆盖走 `QueueSink` 的 record sinks（database、archive、fluent、http、syslog、loki、otlp、journald、redis、nats）；stdout/file 是非阻塞 fmt writer，不在此列。应用可把该快照挂到自己的 metrics/health 面。
+队列型 sink 覆盖 database、archive、fluent、http、syslog、loki、otlp、journald、redis、nats；stdout/file 通过 `tracing-appender` 的 `error_counter` 上报 `capacity` + `dropped`。应用可把该快照挂到自己的 metrics/health 面。
 
 ## 写一个 sink 插件
 

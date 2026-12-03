@@ -89,7 +89,8 @@ impl LogPlugin for ArchivePlugin {
             upload.validate()?;
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "archive");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "archive", output.label.clone());
         Ok(PluginOutput {
             layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(ArchiveHandle {
@@ -196,9 +197,9 @@ async fn run(mut receiver: QueueReceiver, mut stop: watch::Receiver<bool>, setti
             if let Some(uploader) = &uploader {
                 match tokio::time::timeout(Duration::from_secs(2), uploader.put_file(&path)).await {
                     Ok(Ok(())) => {
-                        if let Some(markers) = &markers {
-                            tokio::task::block_in_place(|| markers.mark(&path));
-                        }
+                        tokio::task::block_in_place(|| {
+                            record_upload(uploader, markers.as_ref(), &path)
+                        });
                     }
                     Ok(Err(error)) => warn_throttled(&LAST_WARN, "archive upload", &error),
                     Err(_) => warn_throttled(
@@ -224,9 +225,9 @@ async fn handle_closed(
             if let Some(uploader) = uploader {
                 match uploader.put_file(&path).await {
                     Ok(()) => {
-                        if let Some(markers) = markers {
-                            tokio::task::block_in_place(|| markers.mark(&path));
-                        }
+                        tokio::task::block_in_place(|| {
+                            record_upload(uploader, markers.as_ref(), &path)
+                        });
                     }
                     Err(error) => warn_throttled(&LAST_WARN, "archive upload", &error),
                 }
@@ -262,9 +263,21 @@ async fn sweep(
             continue;
         }
         match uploader.put_file(&file).await {
-            Ok(()) => tokio::task::block_in_place(|| markers.mark(&file)),
+            Ok(()) => tokio::task::block_in_place(|| record_upload(uploader, Some(markers), &file)),
             Err(error) => warn_throttled(&LAST_WARN, "archive upload", &error),
         }
+    }
+}
+
+/// Marks a shipped file, or removes it when `delete_after_upload` is on.
+fn record_upload(uploader: &Uploader, markers: Option<&UploadedMarkers>, path: &Path) {
+    if uploader.delete_after_upload() {
+        let _ = std::fs::remove_file(path);
+        if let Some(markers) = markers {
+            markers.unmark(path);
+        }
+    } else if let Some(markers) = markers {
+        markers.mark(path);
     }
 }
 

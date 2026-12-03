@@ -16,6 +16,9 @@ use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// S3 PutObject accepts at most 5 GiB in one request.
+const SINGLE_PUT_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
+
 /// The optional `upload` block of an archive output.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +41,12 @@ pub(crate) struct UploadSettings {
     pub(crate) backfill: bool,
     #[serde(default = "default_retry_interval", deserialize_with = "de_duration")]
     pub(crate) retry_interval: Duration,
+    #[serde(default)]
+    pub(crate) delete_after_upload: bool,
+    #[serde(default)]
+    pub(crate) server_side_encryption: Option<String>,
+    #[serde(default)]
+    pub(crate) sse_kms_key_id: Option<String>,
     #[serde(default = "default_timeout", deserialize_with = "de_duration")]
     pub(crate) timeout: Duration,
 }
@@ -69,6 +78,20 @@ impl UploadSettings {
         if self.retry_interval.is_zero() {
             return Err("upload.retry_interval must be > 0".to_owned());
         }
+        if let Some(encryption) = &self.server_side_encryption {
+            if !matches!(encryption.as_str(), "AES256" | "aws:kms") {
+                return Err("upload.server_side_encryption must be AES256 or aws:kms".to_owned());
+            }
+            if encryption == "AES256" && self.sse_kms_key_id.is_some() {
+                return Err(
+                    "upload.sse_kms_key_id requires server_side_encryption: aws:kms".to_owned(),
+                );
+            }
+        } else if self.sse_kms_key_id.is_some() {
+            return Err(
+                "upload.sse_kms_key_id requires server_side_encryption: aws:kms".to_owned(),
+            );
+        }
         for segment in self.prefix.split('/') {
             if segment == "." || segment == ".." {
                 return Err("upload.prefix must not carry `.` or `..` segments".to_owned());
@@ -91,6 +114,10 @@ pub(crate) struct Uploader {
     secret_key: String,
     session_token: Option<String>,
     path_style: bool,
+    delete_after_upload: bool,
+    run_id: String,
+    server_side_encryption: Option<String>,
+    sse_kms_key_id: Option<String>,
 }
 
 impl Uploader {
@@ -125,7 +152,16 @@ impl Uploader {
             secret_key,
             session_token: resolve(settings.session_token.as_deref(), "AWS_SESSION_TOKEN"),
             path_style,
+            delete_after_upload: settings.delete_after_upload,
+            run_id: Utc::now().timestamp_millis().to_string(),
+            server_side_encryption: settings.server_side_encryption.clone(),
+            sse_kms_key_id: settings.sse_kms_key_id.clone(),
         })
+    }
+
+    /// Whether successfully uploaded local files should be removed.
+    pub(crate) fn delete_after_upload(&self) -> bool {
+        self.delete_after_upload
     }
 
     /// Uploads one finished archive file, retrying once before giving up.
@@ -136,6 +172,13 @@ impl Uploader {
             .ok_or_else(|| format!("archive file `{}` has no UTF-8 name", path.display()))?;
         let bytes = tokio::task::block_in_place(|| std::fs::read(path))
             .map_err(|error| format!("read {}: {error}", path.display()))?;
+        if bytes.len() as u64 > SINGLE_PUT_LIMIT {
+            return Err(format!(
+                "{}: {} bytes exceeds the S3 single-PutObject limit; lower max_size_mb",
+                path.display(),
+                bytes.len()
+            ));
+        }
         let object = self.object_path(name);
         let content_type = content_type(name);
         let mut last_error = String::new();
@@ -152,8 +195,16 @@ impl Uploader {
     }
 
     fn object_path(&self, name: &str) -> String {
-        let key = if self.prefix.is_empty() {
+        // Deleting the local file means a restart recreates the same name;
+        // a run-scoped suffix keeps the earlier object from being
+        // overwritten by the new (partial) file.
+        let name = if self.delete_after_upload {
+            format!("{name}.{}", self.run_id)
+        } else {
             name.to_owned()
+        };
+        let key = if self.prefix.is_empty() {
+            name
         } else {
             format!("{}/{}", self.prefix, name)
         };
@@ -185,6 +236,12 @@ impl Uploader {
             .header(AUTHORIZATION, authorization);
         if let Some(token) = &self.session_token {
             request = request.header("x-amz-security-token", token);
+        }
+        if let Some(encryption) = &self.server_side_encryption {
+            request = request.header("x-amz-server-side-encryption", encryption);
+        }
+        if let Some(key_id) = &self.sse_kms_key_id {
+            request = request.header("x-amz-server-side-encryption-aws-kms-key-id", key_id);
         }
         let response = request
             .body(bytes.to_vec())
@@ -365,6 +422,9 @@ mod tests {
             path_style: true,
             backfill: true,
             retry_interval: Duration::from_secs(300),
+            delete_after_upload: false,
+            server_side_encryption: None,
+            sse_kms_key_id: None,
             timeout: Duration::from_secs(5),
         }
     }
@@ -428,6 +488,32 @@ mod tests {
             uploader.object_path("admin.2026-12-03.log.gz"),
             "/archive/admin.2026-12-03.log.gz"
         );
+    }
+
+    #[test]
+    fn delete_after_upload_uses_a_run_scoped_key() {
+        let mut config = settings("http://127.0.0.1:9000");
+        config.delete_after_upload = true;
+        let uploader = Uploader::new(&config).expect("uploader");
+        let path = uploader.object_path("admin.2026-12-03.log.gz");
+        assert!(
+            path.starts_with("/logs/archive/admin.2026-12-03.log.gz."),
+            "{path}"
+        );
+        assert!(uploader.delete_after_upload());
+    }
+
+    #[test]
+    fn kms_key_requires_kms_encryption() {
+        let mut config = settings("http://127.0.0.1:9000");
+        config.sse_kms_key_id = Some("key-id".to_owned());
+        assert!(config.validate().is_err());
+
+        config.server_side_encryption = Some("aws:kms".to_owned());
+        assert!(config.validate().is_ok());
+
+        config.server_side_encryption = Some("AES256".to_owned());
+        assert!(config.validate().is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

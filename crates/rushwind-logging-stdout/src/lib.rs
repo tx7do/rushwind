@@ -2,11 +2,11 @@
 
 use async_trait::async_trait;
 use rushwind_logging::{
-    Format, LogPlugin, OutputConfig, PluginHandle, PluginOutput, PluginRegistry, RedactingFields,
-    RedactingJson,
+    register_stream_stats, Format, LogPlugin, OutputConfig, PluginHandle, PluginOutput,
+    PluginRegistry, RedactingFields, RedactingJson, StreamDropCounter,
 };
 use serde::Deserialize;
-use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::non_blocking::{ErrorCounter, WorkerGuard, DEFAULT_BUFFERED_LINES_LIMIT};
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::Registry;
 
@@ -36,6 +36,12 @@ impl LogPlugin for StreamPlugin {
         } else {
             tracing_appender::non_blocking(std::io::stderr())
         };
+        register_stream_stats(
+            self.kind,
+            output.label.clone(),
+            DEFAULT_BUFFERED_LINES_LIMIT,
+            std::sync::Arc::new(StreamErrors(writer.error_counter())),
+        );
         let layer: Box<dyn Layer<Registry> + Send + Sync> = match settings.format {
             Format::Text => {
                 let layer = tracing_subscriber::fmt::layer::<Registry>()
@@ -67,6 +73,14 @@ impl LogPlugin for StreamPlugin {
 }
 
 struct GuardHandle(Option<WorkerGuard>);
+
+struct StreamErrors(ErrorCounter);
+
+impl StreamDropCounter for StreamErrors {
+    fn dropped(&self) -> u64 {
+        self.0.dropped_lines() as u64
+    }
+}
 
 #[async_trait]
 impl PluginHandle for GuardHandle {

@@ -1,6 +1,7 @@
 //! The bounded emitter-to-writer queue. Emitters call `try_send`; a
 //! full or closed queue drops the record instead of blocking. Every
-//! queue registers live counters for `sink_stats()`.
+//! queue registers live counters, and stream sinks can register their
+//! non-blocking writer's drop counter, both surfaced by `sink_stats()`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -11,23 +12,36 @@ use tokio::sync::mpsc;
 use crate::layer::RecordSink;
 use crate::record::LogRecord;
 
-/// A point-in-time snapshot of one queue-backed sink.
+/// A point-in-time snapshot of one sink's counters.
 #[derive(Debug, Clone, Serialize)]
 pub struct SinkStats {
     /// The sink kind (for example `http`).
     pub name: &'static str,
-    /// The queue capacity in records.
+    /// The output label (unique per `logger.yaml` output when set).
+    pub label: String,
+    /// Queue or non-blocking buffer capacity in records.
     pub capacity: usize,
-    /// Records currently waiting in the queue.
-    pub queued: usize,
-    /// Records accepted into the queue since process start.
-    pub enqueued: u64,
-    /// Records dropped because the queue was full or closed.
+    /// Records currently waiting in the queue (`None` for stream sinks).
+    pub queued: Option<usize>,
+    /// Records accepted since process start (`None` for stream sinks).
+    pub enqueued: Option<u64>,
+    /// Records dropped because the queue or buffer was full.
     pub dropped: u64,
+}
+
+/// A source of dropped-line counts for a non-blocking stream writer.
+pub trait StreamDropCounter: Send + Sync {
+    /// The number of lines dropped so far.
+    fn dropped(&self) -> u64;
+}
+
+trait StatsSource: Send + Sync {
+    fn snapshot(&self) -> SinkStats;
 }
 
 struct QueueStats {
     name: &'static str,
+    label: String,
     capacity: usize,
     enqueued: AtomicU64,
     dequeued: AtomicU64,
@@ -40,15 +54,51 @@ impl QueueStats {
         let dequeued = self.dequeued.load(Ordering::Relaxed);
         SinkStats {
             name: self.name,
+            label: self.label.clone(),
             capacity: self.capacity,
-            queued: usize::try_from(enqueued.saturating_sub(dequeued)).unwrap_or(usize::MAX),
-            enqueued,
+            queued: Some(usize::try_from(enqueued.saturating_sub(dequeued)).unwrap_or(usize::MAX)),
+            enqueued: Some(enqueued),
             dropped: self.dropped.load(Ordering::Relaxed),
         }
     }
 }
 
-static REGISTRY: OnceLock<Mutex<Vec<Weak<QueueStats>>>> = OnceLock::new();
+impl StatsSource for QueueStats {
+    fn snapshot(&self) -> SinkStats {
+        QueueStats::snapshot(self)
+    }
+}
+
+struct StreamStats {
+    name: &'static str,
+    label: String,
+    capacity: usize,
+    counter: Arc<dyn StreamDropCounter>,
+}
+
+impl StatsSource for StreamStats {
+    fn snapshot(&self) -> SinkStats {
+        SinkStats {
+            name: self.name,
+            label: self.label.clone(),
+            capacity: self.capacity,
+            queued: None,
+            enqueued: None,
+            dropped: self.counter.dropped(),
+        }
+    }
+}
+
+enum Entry {
+    Queue(Weak<QueueStats>),
+    Stream(Arc<StreamStats>),
+}
+
+static REGISTRY: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+
+fn registry() -> &'static Mutex<Vec<Entry>> {
+    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 /// A `RecordSink` that forwards into a bounded mpsc channel.
 pub struct QueueSink {
@@ -59,20 +109,24 @@ pub struct QueueSink {
 
 impl QueueSink {
     /// Creates the sink and its receiver.
-    pub fn channel(capacity: usize, name: &'static str) -> (Arc<Self>, QueueReceiver) {
+    pub fn channel(
+        capacity: usize,
+        name: &'static str,
+        label: String,
+    ) -> (Arc<Self>, QueueReceiver) {
         let (tx, rx) = mpsc::channel(capacity);
         let stats = Arc::new(QueueStats {
             name,
+            label,
             capacity,
             enqueued: AtomicU64::new(0),
             dequeued: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
         });
-        REGISTRY
-            .get_or_init(|| Mutex::new(Vec::new()))
+        registry()
             .lock()
             .expect("logging stats lock")
-            .push(Arc::downgrade(&stats));
+            .push(Entry::Queue(Arc::downgrade(&stats)));
         (
             Arc::new(Self {
                 tx,
@@ -95,7 +149,7 @@ impl RecordSink for QueueSink {
                 if !self.warned.swap(true, Ordering::Relaxed) {
                     eprintln!(
                         "[rushwind.logging] {} sink queue full or closed; dropping records",
-                        self.stats.name
+                        self.stats.label
                     );
                 }
             }
@@ -130,19 +184,40 @@ impl QueueReceiver {
     }
 }
 
-/// A snapshot of every live queue-backed sink, sorted by kind.
+/// Registers a stream sink's non-blocking drop counter (stdout/file).
+pub fn register_stream_stats(
+    name: &'static str,
+    label: String,
+    capacity: usize,
+    counter: Arc<dyn StreamDropCounter>,
+) {
+    let stats = Arc::new(StreamStats {
+        name,
+        label,
+        capacity,
+        counter,
+    });
+    registry()
+        .lock()
+        .expect("logging stats lock")
+        .push(Entry::Stream(stats));
+}
+
+/// A snapshot of every live sink, sorted by label then kind.
 pub fn sink_stats() -> Vec<SinkStats> {
-    let Some(registry) = REGISTRY.get() else {
-        return Vec::new();
-    };
-    let mut registry = registry.lock().expect("logging stats lock");
-    registry.retain(|stats| stats.strong_count() > 0);
+    let mut registry = registry().lock().expect("logging stats lock");
+    registry.retain(|entry| match entry {
+        Entry::Queue(stats) => stats.strong_count() > 0,
+        Entry::Stream(_) => true,
+    });
     let mut stats: Vec<SinkStats> = registry
         .iter()
-        .filter_map(Weak::upgrade)
-        .map(|stats| stats.snapshot())
+        .filter_map(|entry| match entry {
+            Entry::Queue(stats) => stats.upgrade().map(|stats| stats.snapshot()),
+            Entry::Stream(stats) => Some(stats.snapshot()),
+        })
         .collect();
-    stats.sort_by(|left, right| left.name.cmp(right.name));
+    stats.sort_by(|left, right| left.label.cmp(&right.label).then(left.name.cmp(right.name)));
     stats
 }
 
@@ -166,18 +241,47 @@ mod tests {
 
     #[tokio::test]
     async fn counters_track_enqueue_receive_and_drop() {
-        let (sink, mut receiver) = QueueSink::channel(1, "test-stats");
+        let (sink, mut receiver) = QueueSink::channel(1, "test_stats", "queue-test".to_owned());
         sink.send(record());
         sink.send(record());
         receiver.recv().await.expect("record");
 
         let stats = sink_stats()
             .into_iter()
-            .find(|stats| stats.name == "test-stats")
+            .find(|stats| stats.label == "queue-test")
             .expect("registered");
+        assert_eq!(stats.name, "test_stats");
         assert_eq!(stats.capacity, 1);
-        assert_eq!(stats.enqueued, 1);
+        assert_eq!(stats.enqueued, Some(1));
         assert_eq!(stats.dropped, 1);
-        assert_eq!(stats.queued, 0);
+        assert_eq!(stats.queued, Some(0));
+    }
+
+    struct FixedCounter(u64);
+
+    impl StreamDropCounter for FixedCounter {
+        fn dropped(&self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn stream_counters_report_drops_without_queue_fields() {
+        register_stream_stats(
+            "test_stream",
+            "stream-test".to_owned(),
+            128_000,
+            Arc::new(FixedCounter(7)),
+        );
+
+        let stats = sink_stats()
+            .into_iter()
+            .find(|stats| stats.label == "stream-test")
+            .expect("registered");
+        assert_eq!(stats.name, "test_stream");
+        assert_eq!(stats.dropped, 7);
+        assert_eq!(stats.queued, None);
+        assert_eq!(stats.enqueued, None);
+        assert_eq!(stats.capacity, 128_000);
     }
 }

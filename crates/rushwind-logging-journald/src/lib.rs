@@ -47,8 +47,11 @@ impl LogPlugin for JournaldPlugin {
 
         #[cfg(unix)]
         {
-            let (sink, receiver) =
-                rushwind_logging::QueueSink::channel(settings.queue_capacity, "journald");
+            let (sink, receiver) = rushwind_logging::QueueSink::channel(
+                settings.queue_capacity,
+                "journald",
+                output.label.clone(),
+            );
             Ok(PluginOutput {
                 layer: record_layer(sink, &[], &output.redact_fields),
                 handle: Some(Box::new(JournaldHandle {

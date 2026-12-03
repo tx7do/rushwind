@@ -61,7 +61,8 @@ impl LogPlugin for RedisPlugin {
             return Err("flush_interval must be > 0".to_owned());
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "redis");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "redis", output.label.clone());
         Ok(PluginOutput {
             layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(RedisHandle {

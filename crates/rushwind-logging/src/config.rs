@@ -39,6 +39,9 @@ impl Default for LoggingConfig {
 pub struct OutputConfig {
     /// The sink plugin kind (`stdout`, `file`, `database`, …).
     pub kind: String,
+    /// The output label used in diagnostics and `sink_stats()`; defaults
+    /// to `kind` and only needs setting when one kind appears twice.
+    pub label: String,
     /// This output's maximum level (narrows `RUST_LOG`).
     pub level: LevelFilter,
     /// Event targets this output must never receive (prefix match).
@@ -63,6 +66,7 @@ impl OutputConfig {
         );
         Self {
             kind: "stdout".to_owned(),
+            label: "stdout".to_owned(),
             level: LevelFilter::INFO,
             exclude_targets: Vec::new(),
             redact_fields: Vec::new(),
@@ -76,7 +80,7 @@ impl OutputConfig {
     pub fn settings_as<T: DeserializeOwned>(&self) -> Result<T, String> {
         let mut value = self.settings.clone();
         if let Value::Mapping(mapping) = &mut value {
-            for key in ["kind", "level", "exclude_targets", "redact_fields"] {
+            for key in ["kind", "label", "level", "exclude_targets", "redact_fields"] {
                 mapping.remove(Value::String(key.to_owned()));
             }
         }
@@ -103,6 +107,15 @@ impl<'de> Deserialize<'de> for OutputConfig {
             .filter(|kind| !kind.is_empty())
             .ok_or_else(|| de::Error::custom("log output is missing a non-empty `kind`"))?
             .to_owned();
+
+        let label = match mapping.get(Value::String("label".to_owned())) {
+            None | Some(Value::Null) => kind.clone(),
+            Some(Value::String(text)) if !text.trim().is_empty() => text.trim().to_owned(),
+            Some(Value::String(_)) => {
+                return Err(de::Error::custom("log output `label` must not be empty"));
+            }
+            Some(_) => return Err(de::Error::custom("log output `label` must be a string")),
+        };
 
         let level = match mapping.get(Value::String("level".to_owned())) {
             None | Some(Value::Null) => LevelFilter::INFO,
@@ -131,6 +144,7 @@ impl<'de> Deserialize<'de> for OutputConfig {
 
         Ok(Self {
             kind,
+            label,
             level,
             exclude_targets,
             redact_fields,
@@ -286,6 +300,7 @@ logger:
       level: warn
       format: json
     - kind: file
+      label: audit-file
       level: debug
       exclude_targets: [sqlx]
       dir: /tmp/rw
@@ -293,6 +308,8 @@ logger:
         );
         assert_eq!(config.outputs.len(), 2);
         assert_eq!(config.outputs[0].kind, "stdout");
+        assert_eq!(config.outputs[0].label, "stdout");
+        assert_eq!(config.outputs[1].label, "audit-file");
         assert_eq!(config.outputs[0].level, LevelFilter::WARN);
         assert_eq!(config.outputs[1].exclude_targets, vec!["sqlx"]);
         assert!(config.outputs[0].redact_fields.is_empty());
@@ -321,6 +338,10 @@ logger:
         .is_err());
         assert!(LoggingConfig::from_optional_yaml(Some(
             "logger:\n  outputs:\n    - kind: stdout\n      exclude_targets: [\"\"]\n"
+        ))
+        .is_err());
+        assert!(LoggingConfig::from_optional_yaml(Some(
+            "logger:\n  outputs:\n    - kind: stdout\n      label: \"\"\n"
         ))
         .is_err());
     }

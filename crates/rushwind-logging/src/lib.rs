@@ -40,7 +40,9 @@ mod task;
 pub use config::{de_duration, parse_duration, Format, LoggingConfig, LoggingFile, OutputConfig};
 pub use layer::{allowed, filter_for, record_layer, RecordLayer, RecordSink};
 pub use plugin::{LogPlugin, PluginHandle, PluginOutput, PluginRegistry, RuntimeContext};
-pub use queue::{sink_stats, QueueReceiver, QueueSink, SinkStats};
+pub use queue::{
+    register_stream_stats, sink_stats, QueueReceiver, QueueSink, SinkStats, StreamDropCounter,
+};
 pub use record::LogRecord;
 pub use redact::{RedactingFields, RedactingJson};
 pub use task::{warn_throttled, TaskHandle};

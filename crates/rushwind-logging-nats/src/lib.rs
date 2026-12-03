@@ -62,7 +62,8 @@ impl LogPlugin for NatsPlugin {
             return Err("reconnect_interval must be > 0".to_owned());
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "nats");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "nats", output.label.clone());
         Ok(PluginOutput {
             layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(NatsHandle {

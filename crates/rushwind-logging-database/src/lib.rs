@@ -88,7 +88,8 @@ impl LogPlugin for DatabasePlugin {
             return Err("retention_interval must be > 0".to_owned());
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "database");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "database", output.label.clone());
         let layer = record_layer(sink, &["sqlx"], &output.redact_fields);
         Ok(PluginOutput {
             layer,

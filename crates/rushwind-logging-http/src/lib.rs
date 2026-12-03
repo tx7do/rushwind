@@ -62,7 +62,8 @@ impl LogPlugin for HttpPlugin {
             return Err("timeout must be > 0".to_owned());
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "http");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "http", output.label.clone());
         Ok(PluginOutput {
             layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(HttpHandle {

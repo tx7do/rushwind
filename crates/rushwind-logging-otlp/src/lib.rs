@@ -65,7 +65,8 @@ impl LogPlugin for OtlpPlugin {
             return Err("durations must be > 0".to_owned());
         }
 
-        let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "otlp");
+        let (sink, receiver) =
+            QueueSink::channel(settings.queue_capacity, "otlp", output.label.clone());
         Ok(PluginOutput {
             layer: record_layer(sink, &[], &output.redact_fields),
             handle: Some(Box::new(OtlpHandle {
