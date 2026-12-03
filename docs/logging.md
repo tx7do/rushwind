@@ -114,6 +114,11 @@ logger:
       dir: ./logs/archive
       rotation: daily
       compression: gzip
+      upload:
+        endpoint: "http://127.0.0.1:9000"
+        bucket: rushwind-logs
+        prefix: admin
+        path_style: true
     - kind: nats
       endpoint: "nats://127.0.0.1:4222"
       subject: rushwind.logs
@@ -210,11 +215,38 @@ logging.shutdown().await;
 | `journald` | Unix 原生 journal 字段（PRIORITY/SYSLOG_IDENTIFIER/MESSAGE/RUSHWIND_*）；非 Unix 构建报错 |
 | `redis` | Redis Streams `XADD`，可选 `MAXLEN ~`，批量 pipeline |
 | `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
-| `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`；writer 用 `block_in_place`，需 multi-thread runtime |
+| `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`、`max_size_mb` 按大小切分；可选 `upload` 把完成文件上传 S3/MinIO（SigV4 PutObject）；writer 用 `block_in_place`，需 multi-thread runtime |
 | `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
 | `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；`every`/`probability` 只能设一个。`rules` 按 target 前缀给专属策略（最长前缀优先），未命中用顶层策略；顶层策略与 `rules` 都缺时默认 `every: 10`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率）；`rules` 按 target 前缀给专属桶（最长前缀优先），未命中用顶层策略；顶层与 `rules` 至少要有一处 `max_per_second`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
+
+### archive 的 S3/MinIO 上传
+
+`archive` 的 `upload` 段可选；配置后每个文件在轮转（时间跨界或 `max_size_mb` 切分）时向 S3/MinIO 发一个 SigV4 签名的 `PutObject`：
+
+```yaml
+- kind: archive
+  dir: ./logs/archive
+  rotation: daily
+  max_size_mb: 100
+  upload:
+    endpoint: "http://127.0.0.1:9000"   # MinIO；AWS 用区域端点
+    bucket: rushwind-logs
+    region: us-east-1                   # 缺省 us-east-1，也读 AWS_REGION / AWS_DEFAULT_REGION
+    prefix: admin                       # 对象键 = {prefix}/{归档文件名}
+    access_key: minioadmin              # 缺省读 AWS_ACCESS_KEY_ID
+    secret_key: minioadmin              # 缺省读 AWS_SECRET_ACCESS_KEY
+    session_token: ""                   # 可选，缺省读 AWS_SESSION_TOKEN
+    path_style: true                    # true 走 /bucket/key（MinIO）；false 走 bucket.host（AWS virtual-host）
+    timeout: 10s
+```
+
+- 对象键固定 `{prefix}/{归档文件名}`；`Content-Type` 按压缩格式给 `application/gzip` / `application/zstd` / `application/octet-stream`。
+- 上传失败重试一次（200ms），仍失败则保留本地文件 + stderr 限频告警；停止时最后一个文件只给 2s 上传预算，超时同样保留本地。
+- 本地文件不因上传删除，保留期仍由 `max_files` 管；不自动建桶、不做 multipart（单文件需低于 S3 PutObject 的 5GB 上限，用 `max_size_mb` 控制）。
+- 不跟随重定向：endpoint 与 `region` 不匹配时 AWS 的 301 会作为错误暴露，而不是把 PUT 重放。
+- 凭据只从配置或环境读取，不实现实例角色/SSO 链。
 
 ## 写一个 sink 插件
 

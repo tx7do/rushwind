@@ -14,11 +14,15 @@ workspace = true
 async-trait = { workspace = true }
 chrono = { workspace = true }
 flate2 = "1"
+hmac = { workspace = true }
+reqwest = { workspace = true }
 rushwind-logging = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 zstd = "0.13"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net"] }

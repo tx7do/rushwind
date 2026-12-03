@@ -1,11 +1,15 @@
 //! Compressed rotating archive sink: one JSON line per record, rotated
 //! hourly or daily, compressed with gzip/zstd (or written plain), with a
-//! `max_files` retention cap.
+//! `max_files` retention cap. Finished files can optionally be uploaded
+//! to S3/MinIO with a SigV4-signed PutObject.
+
+mod s3;
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -13,6 +17,7 @@ use rushwind_logging::{
     record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle, PluginOutput,
     PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
 };
+use s3::{UploadSettings, Uploader};
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 
@@ -33,6 +38,8 @@ struct Settings {
     max_size_mb: Option<u64>,
     #[serde(default = "default_queue_capacity")]
     queue_capacity: usize,
+    #[serde(default)]
+    upload: Option<UploadSettings>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -76,6 +83,9 @@ impl LogPlugin for ArchivePlugin {
         }
         if settings.queue_capacity == 0 {
             return Err("queue_capacity must be > 0".to_owned());
+        }
+        if let Some(upload) = &settings.upload {
+            upload.validate()?;
         }
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "archive");
@@ -122,6 +132,16 @@ async fn run(
     mut stop: watch::Receiver<bool>,
     settings: Settings,
 ) {
+    let uploader = match &settings.upload {
+        Some(upload) => match Uploader::new(upload) {
+            Ok(uploader) => Some(uploader),
+            Err(error) => {
+                warn_throttled(&LAST_WARN, "archive upload", &format!("disabled: {error}"));
+                None
+            }
+        },
+        None => None,
+    };
     let mut writer = ArchiveWriter::new(settings);
     loop {
         tokio::select! {
@@ -129,23 +149,51 @@ async fn run(
             record = receiver.recv() => match record {
                 None => break,
                 Some(record) => {
-                    tokio::task::block_in_place(|| {
-                        if let Err(error) = writer.write(&record) {
-                            warn_throttled(&LAST_WARN, "archive sink", &error);
-                        }
-                    });
+                    let closed = tokio::task::block_in_place(|| writer.write(&record));
+                    handle_closed(&uploader, closed).await;
                 }
             },
         }
     }
+    // Shutdown drains the queue into local files; the final upload gets a
+    // short budget so a slow endpoint cannot hold the process open.
     while let Ok(record) = receiver.try_recv() {
-        let _ = writer.write(&record);
-    }
-    tokio::task::block_in_place(|| {
-        if let Err(error) = writer.finish() {
+        let closed = tokio::task::block_in_place(|| writer.write(&record));
+        if let Err(error) = closed {
             warn_throttled(&LAST_WARN, "archive sink", &error);
         }
-    });
+    }
+    match tokio::task::block_in_place(|| writer.finish()) {
+        Ok(Some(path)) => {
+            if let Some(uploader) = &uploader {
+                match tokio::time::timeout(Duration::from_secs(2), uploader.put_file(&path)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => warn_throttled(&LAST_WARN, "archive upload", &error),
+                    Err(_) => warn_throttled(
+                        &LAST_WARN,
+                        "archive upload",
+                        &format!("{}: timed out during shutdown", path.display()),
+                    ),
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => warn_throttled(&LAST_WARN, "archive sink", &error),
+    }
+}
+
+async fn handle_closed(uploader: &Option<Uploader>, closed: Result<Option<PathBuf>, String>) {
+    match closed {
+        Ok(Some(path)) => {
+            if let Some(uploader) = uploader {
+                if let Err(error) = uploader.put_file(&path).await {
+                    warn_throttled(&LAST_WARN, "archive upload", &error);
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => warn_throttled(&LAST_WARN, "archive sink", &error),
+    }
 }
 
 enum Encoder {
@@ -193,10 +241,11 @@ impl ArchiveWriter {
         }
     }
 
-    fn write(&mut self, record: &LogRecord) -> Result<(), String> {
+    fn write(&mut self, record: &LogRecord) -> Result<Option<PathBuf>, String> {
         let key = key_of(record.timestamp, self.settings.rotation);
+        let mut closed = None;
         if self.current_key.as_deref() != Some(&key) {
-            self.finish()?;
+            closed = self.finish()?;
             self.open(&key, 0)?;
         }
         let mut line =
@@ -205,7 +254,7 @@ impl ArchiveWriter {
         if let Some(limit_mb) = self.settings.max_size_mb {
             let limit = limit_mb.saturating_mul(1024 * 1024);
             if self.current_size > 0 && self.current_size + line.len() as u64 > limit {
-                self.finish()?;
+                closed = self.finish()?;
                 self.open(&key, self.seq + 1)?;
             }
         }
@@ -214,7 +263,8 @@ impl ArchiveWriter {
             .as_mut()
             .ok_or_else(|| "archive encoder not open".to_owned())?
             .write_all(&line)
-            .map_err(|error| format!("write archive: {error}"))
+            .map_err(|error| format!("write archive: {error}"))?;
+        Ok(closed)
     }
 
     fn open(&mut self, key: &str, seq: u32) -> Result<(), String> {
@@ -246,16 +296,16 @@ impl ArchiveWriter {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> Result<Option<PathBuf>, String> {
         if let Some(encoder) = self.encoder.take() {
             encoder
                 .finish()
                 .map_err(|error| format!("finish archive: {error}"))?;
         }
+        let path = self.current_path.take();
         self.current_key = None;
-        self.current_path = None;
         self.current_size = 0;
-        Ok(())
+        Ok(path)
     }
 
     fn path_for(&self, key: &str, seq: u32) -> PathBuf {
@@ -337,6 +387,7 @@ mod tests {
             max_files: 2,
             max_size_mb: None,
             queue_capacity: 8,
+            upload: None,
         }
     }
 
