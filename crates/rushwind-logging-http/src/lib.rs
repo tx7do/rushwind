@@ -12,14 +12,15 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Client;
 use rushwind_logging::{
     de_duration, record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle,
-    PluginOutput, PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
+    PluginOutput, PluginRegistry, QueueReceiver, QueueSink, RuntimeContext, TaskHandle,
 };
 use serde::Deserialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     endpoint: String,
     #[serde(default)]
@@ -74,7 +75,7 @@ impl LogPlugin for HttpPlugin {
 }
 
 struct HttpHandle {
-    receiver: Option<mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<TaskHandle>,
     settings: Settings,
 }
@@ -129,7 +130,7 @@ async fn run(
     headers: HeaderMap,
     batch_size: usize,
     flush_interval: Duration,
-    mut receiver: mpsc::Receiver<LogRecord>,
+    mut receiver: QueueReceiver,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut batch = Vec::with_capacity(batch_size);

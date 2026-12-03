@@ -13,7 +13,9 @@
 
 use std::path::Path;
 
-pub use rushwind_logging::{Logging, LoggingConfig, PluginRegistry, RuntimeContext};
+pub use rushwind_logging::{
+    sink_stats, Logging, LoggingConfig, PluginRegistry, RuntimeContext, SinkStats,
+};
 #[cfg(feature = "logging-memory")]
 pub use rushwind_logging_memory::{recent, snapshot};
 

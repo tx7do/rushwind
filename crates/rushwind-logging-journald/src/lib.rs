@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicU64;
 #[cfg(any(unix, test))]
 use rushwind_logging::LogRecord;
 #[cfg(unix)]
-use rushwind_logging::{record_layer, warn_throttled};
+use rushwind_logging::{record_layer, warn_throttled, QueueReceiver};
 use rushwind_logging::{LogPlugin, OutputConfig, PluginOutput, PluginRegistry};
 use serde::Deserialize;
 
@@ -15,6 +15,7 @@ use serde::Deserialize;
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     #[serde(default = "default_identifier")]
     identifier: String,
@@ -67,7 +68,7 @@ impl LogPlugin for JournaldPlugin {
 
 #[cfg(unix)]
 struct JournaldHandle {
-    receiver: Option<tokio::sync::mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<rushwind_logging::TaskHandle>,
     settings: Settings,
 }
@@ -99,7 +100,7 @@ impl rushwind_logging::PluginHandle for JournaldHandle {
 #[cfg(unix)]
 async fn run(
     socket: tokio::net::UnixDatagram,
-    mut receiver: tokio::sync::mpsc::Receiver<LogRecord>,
+    mut receiver: QueueReceiver,
     mut stop: tokio::sync::watch::Receiver<bool>,
     settings: Settings,
 ) {

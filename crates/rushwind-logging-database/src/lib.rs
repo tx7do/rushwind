@@ -9,22 +9,24 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rushwind_logging::{
     de_duration, record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle,
-    PluginOutput, PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
+    PluginOutput, PluginRegistry, QueueReceiver, QueueSink, RuntimeContext, TaskHandle,
 };
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
     Value,
 };
 use serde::Deserialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 const COLUMNS: &str =
     "(created_at, level, target, message, fields, request_id, module_path, file, line, thread)";
 const COLUMN_COUNT: usize = 10;
+const RETENTION_BATCH: u64 = 10_000;
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     #[serde(default = "default_table")]
     table: String,
@@ -36,6 +38,13 @@ struct Settings {
     flush_interval: Duration,
     #[serde(default = "default_auto_create")]
     auto_create: bool,
+    #[serde(default)]
+    retention_days: Option<u64>,
+    #[serde(
+        default = "default_retention_interval",
+        deserialize_with = "de_duration"
+    )]
+    retention_interval: Duration,
 }
 
 impl Default for Settings {
@@ -46,6 +55,8 @@ impl Default for Settings {
             batch_size: default_batch_size(),
             flush_interval: default_flush_interval(),
             auto_create: default_auto_create(),
+            retention_days: None,
+            retention_interval: default_retention_interval(),
         }
     }
 }
@@ -70,6 +81,12 @@ impl LogPlugin for DatabasePlugin {
         if settings.flush_interval.is_zero() {
             return Err("flush_interval must be > 0".to_owned());
         }
+        if settings.retention_days == Some(0) {
+            return Err("retention_days must be > 0".to_owned());
+        }
+        if settings.retention_interval.is_zero() {
+            return Err("retention_interval must be > 0".to_owned());
+        }
 
         let (sink, receiver) = QueueSink::channel(settings.queue_capacity, "database");
         let layer = record_layer(sink, &["sqlx"], &output.redact_fields);
@@ -85,7 +102,7 @@ impl LogPlugin for DatabasePlugin {
 }
 
 struct DatabaseHandle {
-    receiver: Option<mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<TaskHandle>,
     settings: Settings,
 }
@@ -184,18 +201,26 @@ async fn table_exists(database: &DatabaseConnection, table: &str) -> Result<bool
 
 async fn run(
     database: DatabaseConnection,
-    mut receiver: mpsc::Receiver<LogRecord>,
+    mut receiver: QueueReceiver,
     mut stop: watch::Receiver<bool>,
     settings: Settings,
 ) {
     let mut batch = Vec::with_capacity(settings.batch_size);
     let mut ticker = tokio::time::interval(settings.flush_interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retention_ticker = tokio::time::interval(settings.retention_interval);
+    retention_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let retention_days = settings.retention_days;
 
     loop {
         tokio::select! {
             _ = stop.changed() => break,
             _ = ticker.tick() => flush(&database, &settings.table, &mut batch).await,
+            _ = retention_ticker.tick() => {
+                if let Some(days) = retention_days {
+                    expire(&database, &settings.table, days).await;
+                }
+            }
             record = receiver.recv() => match record {
                 Some(record) => {
                     batch.push(record);
@@ -280,6 +305,39 @@ fn build_insert(table: &str, batch: &[LogRecord]) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
+async fn expire(database: &DatabaseConnection, table: &str, days: u64) {
+    // `days` is a parsed integer, so inlining it cannot inject SQL. The
+    // batched ctid delete keeps one transaction short on huge tables.
+    loop {
+        let statement =
+            Statement::from_string(DatabaseBackend::Postgres, retention_sql(table, days));
+        match database.execute_raw(statement).await {
+            Ok(result) => {
+                if result.rows_affected() < RETENTION_BATCH {
+                    return;
+                }
+            }
+            Err(error) => {
+                warn_throttled(
+                    &LAST_WARN,
+                    "database sink",
+                    &format!("retention cleanup failed: {error}"),
+                );
+                return;
+            }
+        }
+    }
+}
+
+fn retention_sql(table: &str, days: u64) -> String {
+    format!(
+        "DELETE FROM {table} WHERE ctid IN (\
+         SELECT ctid FROM {table} \
+         WHERE created_at < NOW() - INTERVAL '{days} days' \
+         LIMIT {RETENTION_BATCH})"
+    )
+}
+
 fn validate_table(table: &str) -> Result<(), String> {
     if table.is_empty() || table.len() > 40 {
         return Err("table must be 1..=40 characters".to_owned());
@@ -317,6 +375,10 @@ fn default_flush_interval() -> Duration {
 
 fn default_auto_create() -> bool {
     true
+}
+
+fn default_retention_interval() -> Duration {
+    Duration::from_secs(3_600)
 }
 
 #[cfg(test)]
@@ -362,6 +424,14 @@ mod tests {
         assert!(validate_table("").is_err());
         assert!(validate_table("logs; DROP TABLE x").is_err());
         assert!(validate_table("1logs").is_err());
+    }
+
+    #[test]
+    fn retention_sql_batches_and_ages_by_days() {
+        let sql = retention_sql("sys_runtime_logs", 30);
+        assert!(sql.contains("DELETE FROM sys_runtime_logs"));
+        assert!(sql.contains("created_at < NOW() - INTERVAL '30 days'"));
+        assert!(sql.contains("LIMIT 10000"));
     }
 
     #[test]

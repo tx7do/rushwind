@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use rushwind_logging::{
     Format, LogPlugin, OutputConfig, PluginHandle, PluginOutput, PluginRegistry, RedactingFields,
+    RedactingJson,
 };
 use serde::Deserialize;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -10,6 +11,7 @@ use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::Registry;
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     #[serde(default)]
     format: Format,
@@ -45,13 +47,16 @@ impl LogPlugin for StreamPlugin {
                     Box::new(layer.fmt_fields(RedactingFields::new(output.redact_fields.clone())))
                 }
             }
-            Format::Json if !output.redact_fields.is_empty() => {
-                return Err("redact_fields is not supported for json stream output".to_owned());
-            }
-            Format::Json => Box::new(
+            Format::Json if output.redact_fields.is_empty() => Box::new(
                 tracing_subscriber::fmt::layer::<Registry>()
                     .json()
                     .with_writer(writer),
+            ),
+            Format::Json => Box::new(
+                tracing_subscriber::fmt::layer::<Registry>()
+                    .json()
+                    .with_writer(writer)
+                    .event_format(RedactingJson::new(output.redact_fields.clone())),
             ),
         };
         Ok(PluginOutput {

@@ -12,19 +12,20 @@ use async_trait::async_trait;
 use chrono::SecondsFormat;
 use rushwind_logging::{
     de_duration, record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle,
-    PluginOutput, PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
+    PluginOutput, PluginRegistry, QueueReceiver, QueueSink, RuntimeContext, TaskHandle,
 };
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     endpoint: String,
     #[serde(default = "default_app_name")]
@@ -91,7 +92,7 @@ impl LogPlugin for SyslogPlugin {
 }
 
 struct SyslogHandle {
-    receiver: Option<mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<TaskHandle>,
     settings: Settings,
 }
@@ -123,7 +124,7 @@ impl PluginHandle for SyslogHandle {
 }
 
 async fn run(
-    mut receiver: mpsc::Receiver<LogRecord>,
+    mut receiver: QueueReceiver,
     mut stop: watch::Receiver<bool>,
     settings: Settings,
     tls: Option<TlsConnector>,

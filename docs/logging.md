@@ -19,14 +19,14 @@ rushwind-logging                 契约 + 运行时（无 sink 实现）
 ├── config.rs   logger.yaml 解析：kind/level/exclude_targets + settings 原样
 ├── record.rs   LogRecord + 字段/span 捕获
 ├── layer.rs    RecordLayer / RecordSink / filter_for
-├── queue.rs    有界 mpsc QueueSink（try_send，满则丢）
+├── queue.rs    有界 mpsc QueueSink（try_send，满则丢；enqueued/dropped/queued 计数）
 ├── task.rs     TaskHandle + 限频 stderr 诊断
 ├── plugin.rs   LogPlugin / PluginRegistry / PluginHandle / RuntimeContext
 └── lib.rs      layers / init / Logging::{start,shutdown}
 
 rushwind-logging-stdout           kind: stdout / stderr（fmt text|json，非阻塞）
-rushwind-logging-file             kind: file（滚动 + max_files，非阻塞）
-rushwind-logging-database         kind: database（Postgres 运行日志表，自动建表）
+rushwind-logging-file             kind: file（时间滚动 + max_size_mb 切分 + max_files，非阻塞）
+rushwind-logging-database         kind: database（Postgres 运行日志表，自动建表 + 保留期清理）
 rushwind-logging-fluent           kind: fluent（TCP + MessagePack forward）
 rushwind-logging-http             kind: http（批量 JSON 数组 POST）
 rushwind-logging-syslog           kind: syslog（RFC 5424 UDP/TCP）
@@ -81,6 +81,7 @@ logger:
       filename_suffix: .log
       rotation: daily       # minutely | hourly | daily | never
       max_files: 14
+      max_size_mb: 100      # 可选：同一时间键内按大小切分 .001/.002…
     - kind: database
       level: warn
       redact_fields: [password, token, authorization]
@@ -89,6 +90,8 @@ logger:
       queue_capacity: 8192
       batch_size: 100
       flush_interval: 1s
+      retention_days: 30    # 可选：start 后按小时分批 DELETE 更早的行
+      retention_interval: 1h
     - kind: fluent
       endpoint: "tcp://127.0.0.1:24224"
       tag: rushwind
@@ -141,7 +144,8 @@ logger:
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
 - 缺省 `logger.yaml` 由应用传入 `None`；存在但损坏 = 启动失败。
 - `RUST_LOG` 语义不变：未设=`info`，空串=全关，非法=回退 `info`；每路 `level` 只能收紧。
-- `redact_fields`（每路可选）把同名字段值替换为 `[REDACTED]`：record sinks 在入队前脱敏；text 格式的 stdout/file 用自定义 `FormatFields` 脱敏；**JSON 格式的 stdout/file 明确拒绝该选项**。只匹配顶层字段名，不递归；message 不脱敏。
+- `redact_fields`（每路可选）把同名字段值替换为 `[REDACTED]`：record sinks 在入队前脱敏；stdout/file 的 text 格式用自定义 `FormatFields`，JSON 格式用 `RedactingJson` 事件格式化器（同时脱敏 `span`/`spans` 里的字段）。只匹配顶层字段名，不递归；message 不脱敏。
+- 插件设置**拒绝未知键**（公共键 `kind`/`level`/`exclude_targets`/`redact_fields` 先剥离）：拼错字段名是启动错误，而不是静默忽略。
 
 ## 装配（bootstrap features）
 
@@ -204,6 +208,7 @@ logging.shutdown().await;
 - `auto_create: true` 时在 `start` 执行 `CREATE TABLE IF NOT EXISTS` + `created_at`/`request_id` 索引；`auto_create: false` 时要求表已存在，否则禁用该路。
 - 列：`id BIGSERIAL`、`created_at TIMESTAMPTZ`、`level`、`target`、`message`、`fields JSONB`、`request_id`、`module_path`、`file`、`line`、`thread`。`fields` 合并事件字段与父 span 字段；`request_id` 从 `http.request_id`/`request_id` 提取。
 - 批量 INSERT `batch_size`/`flush_interval`；失败重试一次，仍失败丢弃该批。
+- `retention_days`（可选）开启保留期：`start` 后立即执行一次、之后每 `retention_interval`（默认 1h）按 `created_at` 分批（每批 1 万行）`DELETE` 更早的行。清理失败只影响清理（限频 stderr），不阻塞写入。
 
 ## 其余内置 sink
 
@@ -239,14 +244,29 @@ logging.shutdown().await;
     secret_key: minioadmin              # 缺省读 AWS_SECRET_ACCESS_KEY
     session_token: ""                   # 可选，缺省读 AWS_SESSION_TOKEN
     path_style: true                    # true 走 /bucket/key（MinIO）；false 走 bucket.host（AWS virtual-host）
+    backfill: true                      # 启动时补传本地未标记文件
+    retry_interval: 5m                  # 周期重扫未上传文件的间隔
     timeout: 10s
 ```
 
 - 对象键固定 `{prefix}/{归档文件名}`；`Content-Type` 按压缩格式给 `application/gzip` / `application/zstd` / `application/octet-stream`。
-- 上传失败重试一次（200ms），仍失败则保留本地文件 + stderr 限频告警；停止时最后一个文件只给 2s 上传预算，超时同样保留本地。
+- 成功上传后写 `<dir>/.uploaded/<文件名>` 标记；启动扫描（`backfill: true`）与每 `retry_interval` 的重扫只补传没有标记的文件，`max_files` 清理旧文件时一并删除标记。正在追加的活动文件不会被重扫上传。
+- 上传失败重试一次（200ms），仍失败则保留本地文件 + stderr 限频告警，等待下一轮重扫；停止时最后一个文件只给 2s 上传预算，超时同样保留本地、下次启动补传。
 - 本地文件不因上传删除，保留期仍由 `max_files` 管；不自动建桶、不做 multipart（单文件需低于 S3 PutObject 的 5GB 上限，用 `max_size_mb` 控制）。
 - 不跟随重定向：endpoint 与 `region` 不匹配时 AWS 的 301 会作为错误暴露，而不是把 PUT 重放。
 - 凭据只从配置或环境读取，不实现实例角色/SSO 链。
+
+## 可观测性
+
+`rushwind_logging::sink_stats()`（bootstrap 重导出 `rushwind_bootstrap::logging::sink_stats`）返回所有存活队列型 sink 的 `SinkStats` 快照，按 `name` 排序：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `capacity` | sink kind 与队列容量 |
+| `queued` | 当前排队记录数（已入队 - 已取走） |
+| `enqueued` / `dropped` | 进程启动以来入队数 / 因队列满或关闭丢弃数 |
+
+只覆盖走 `QueueSink` 的 record sinks（database、archive、fluent、http、syslog、loki、otlp、journald、redis、nats）；stdout/file 是非阻塞 fmt writer，不在此列。应用可把该快照挂到自己的 metrics/health 面。
 
 ## 写一个 sink 插件
 
@@ -258,6 +278,6 @@ logging.shutdown().await;
 
 ## 测试锚点
 
-- `crates/rushwind-logging`：配置解析、字段/span 捕获、level/target 过滤。
-- 各插件 crate：默认值/注册表、Fluent MessagePack 帧、HTTP 批量体、Database 占位符/表名校验。
+- `crates/rushwind-logging`：配置解析（含未知键拒绝）、字段/span 捕获、level/target 过滤、text/JSON 脱敏、队列计数。
+- 各插件 crate：默认值/注册表、Fluent MessagePack 帧、HTTP 批量体、Database 占位符/表名校验/保留期 SQL、file 大小切分与命名、archive 标记与补传扫描、SigV4 签名向量。
 - `crates/rushwind-bootstrap/tests/logging.rs`（`--features logging-all`）：file sink 落盘 + shutdown 冲刷 + unknown kind 列出已注册 sinks。

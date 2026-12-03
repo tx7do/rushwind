@@ -44,8 +44,8 @@ pub struct OutputConfig {
     /// Event targets this output must never receive (prefix match).
     pub exclude_targets: Vec<String>,
     /// Event field names whose values are masked (`[REDACTED]`). Record
-    /// sinks redact before enqueueing; text stdout/file redact through a
-    /// custom field formatter. JSON stdout/file reject this option.
+    /// sinks redact before enqueueing; stdout/file redact through a
+    /// custom text field formatter or a redacting JSON event formatter.
     pub redact_fields: Vec<String>,
     /// The plugin's own settings, as the YAML mapping that declared the
     /// output (common fields included; plugins ignore the keys they do
@@ -70,10 +70,17 @@ impl OutputConfig {
         }
     }
 
-    /// Deserializes the plugin-specific settings.
+    /// Deserializes the plugin-specific settings with the common output
+    /// keys removed, so sink structs can `deny_unknown_fields` and turn
+    /// config typos into startup errors.
     pub fn settings_as<T: DeserializeOwned>(&self) -> Result<T, String> {
-        serde_yaml::from_value(self.settings.clone())
-            .map_err(|error| format!("parse settings: {error}"))
+        let mut value = self.settings.clone();
+        if let Value::Mapping(mapping) = &mut value {
+            for key in ["kind", "level", "exclude_targets", "redact_fields"] {
+                mapping.remove(Value::String(key.to_owned()));
+            }
+        }
+        serde_yaml::from_value(value).map_err(|error| format!("parse settings: {error}"))
     }
 }
 
@@ -329,5 +336,23 @@ logger:
             std::time::Duration::from_secs(120)
         );
         assert!(parse_duration("0").is_err());
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictSettings {
+        dir: String,
+    }
+
+    #[test]
+    fn settings_as_strips_common_keys_and_rejects_typos() {
+        let config =
+            parse("logger:\n  outputs:\n    - kind: file\n      level: info\n      dir: ./logs\n");
+        let settings: StrictSettings = config.outputs[0].settings_as().expect("stripped");
+        assert_eq!(settings.dir, "./logs");
+
+        let config =
+            parse("logger:\n  outputs:\n    - kind: file\n      dir: ./logs\n      dirr: ./typo\n");
+        assert!(config.outputs[0].settings_as::<StrictSettings>().is_err());
     }
 }

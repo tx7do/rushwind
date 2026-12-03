@@ -40,9 +40,9 @@ mod task;
 pub use config::{de_duration, parse_duration, Format, LoggingConfig, LoggingFile, OutputConfig};
 pub use layer::{allowed, filter_for, record_layer, RecordLayer, RecordSink};
 pub use plugin::{LogPlugin, PluginHandle, PluginOutput, PluginRegistry, RuntimeContext};
-pub use queue::QueueSink;
+pub use queue::{sink_stats, QueueReceiver, QueueSink, SinkStats};
 pub use record::LogRecord;
-pub use redact::RedactingFields;
+pub use redact::{RedactingFields, RedactingJson};
 pub use task::{warn_throttled, TaskHandle};
 
 /// The boxed layer type every sink plugin contributes.

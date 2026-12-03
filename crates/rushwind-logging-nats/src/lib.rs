@@ -7,17 +7,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rushwind_logging::{
     de_duration, record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle,
-    PluginOutput, PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
+    PluginOutput, PluginRegistry, QueueReceiver, QueueSink, RuntimeContext, TaskHandle,
 };
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     endpoint: String,
     #[serde(default = "default_subject")]
@@ -74,7 +75,7 @@ impl LogPlugin for NatsPlugin {
 }
 
 struct NatsHandle {
-    receiver: Option<mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<TaskHandle>,
     settings: Settings,
 }
@@ -111,7 +112,7 @@ impl PluginHandle for NatsHandle {
 
 async fn run(
     mut connection: Option<TcpStream>,
-    mut receiver: mpsc::Receiver<LogRecord>,
+    mut receiver: QueueReceiver,
     mut stop: watch::Receiver<bool>,
     settings: Settings,
 ) {

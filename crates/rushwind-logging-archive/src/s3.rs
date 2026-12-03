@@ -18,6 +18,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// The optional `upload` block of an archive output.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct UploadSettings {
     pub(crate) endpoint: String,
     pub(crate) bucket: String,
@@ -33,6 +34,10 @@ pub(crate) struct UploadSettings {
     pub(crate) session_token: Option<String>,
     #[serde(default = "default_path_style")]
     pub(crate) path_style: bool,
+    #[serde(default = "default_backfill")]
+    pub(crate) backfill: bool,
+    #[serde(default = "default_retry_interval", deserialize_with = "de_duration")]
+    pub(crate) retry_interval: Duration,
     #[serde(default = "default_timeout", deserialize_with = "de_duration")]
     pub(crate) timeout: Duration,
 }
@@ -60,6 +65,9 @@ impl UploadSettings {
         }
         if self.timeout.is_zero() {
             return Err("upload.timeout must be > 0".to_owned());
+        }
+        if self.retry_interval.is_zero() {
+            return Err("upload.retry_interval must be > 0".to_owned());
         }
         for segment in self.prefix.split('/') {
             if segment == "." || segment == ".." {
@@ -333,6 +341,14 @@ fn default_timeout() -> Duration {
     Duration::from_secs(10)
 }
 
+fn default_backfill() -> bool {
+    true
+}
+
+fn default_retry_interval() -> Duration {
+    Duration::from_secs(300)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +363,8 @@ mod tests {
             secret_key: Some("test-secret".to_owned()),
             session_token: None,
             path_style: true,
+            backfill: true,
+            retry_interval: Duration::from_secs(300),
             timeout: Duration::from_secs(5),
         }
     }

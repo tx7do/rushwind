@@ -14,6 +14,7 @@ use serde_yaml::Value;
 use tracing_subscriber::layer::Layer;
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SamplingPolicy {
     #[serde(default)]
     every: Option<usize>,
@@ -22,9 +23,12 @@ struct SamplingPolicy {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SamplingSettings {
-    #[serde(flatten)]
-    default: SamplingPolicy,
+    #[serde(default)]
+    every: Option<usize>,
+    #[serde(default)]
+    probability: Option<f64>,
     #[serde(default)]
     targets: Vec<String>,
     #[serde(default)]
@@ -33,6 +37,7 @@ struct SamplingSettings {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RatePolicy {
     #[serde(default)]
     max_per_second: Option<u32>,
@@ -41,9 +46,12 @@ struct RatePolicy {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RateLimitSettings {
-    #[serde(flatten)]
-    default: RatePolicy,
+    #[serde(default)]
+    max_per_second: Option<u32>,
+    #[serde(default)]
+    burst: Option<u32>,
     #[serde(default)]
     targets: Vec<String>,
     #[serde(default)]
@@ -192,7 +200,11 @@ impl LogPlugin for SamplingPlugin {
         let settings: SamplingSettings = output.settings_as()?;
         validate_targets(&settings.targets)?;
         let rules = build_sampling_rules(&settings.rules)?;
-        let default = match Sampler::from_policy(&settings.default)? {
+        let default = SamplingPolicy {
+            every: settings.every,
+            probability: settings.probability,
+        };
+        let default = match Sampler::from_policy(&default)? {
             Some(sampler) => Some(sampler),
             None if rules.is_empty() => Sampler::from_policy(&SamplingPolicy {
                 every: Some(10),
@@ -245,7 +257,10 @@ impl LogPlugin for RateLimitPlugin {
         let settings: RateLimitSettings = output.settings_as()?;
         validate_targets(&settings.targets)?;
         let rules = build_rate_rules(&settings.rules)?;
-        let default = build_rate_bucket(&settings.default)?;
+        let default = build_rate_bucket(&RatePolicy {
+            max_per_second: settings.max_per_second,
+            burst: settings.burst,
+        })?;
         if default.is_none() && rules.is_empty() {
             return Err("set max_per_second or at least one rule".to_owned());
         }
@@ -370,7 +385,7 @@ mod tests {
             "every: 3\nrules:\n  rushwind.http:\n    probability: 0.5\ninner:\n  kind: discard\n",
         )
         .expect("settings");
-        assert_eq!(settings.default.every, Some(3));
+        assert_eq!(settings.every, Some(3));
         assert_eq!(settings.rules["rushwind.http"].probability, Some(0.5));
         let inner: OutputConfig = serde_yaml::from_value(settings.inner).expect("inner");
         assert_eq!(inner.kind, "discard");

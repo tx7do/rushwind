@@ -15,15 +15,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rushwind_logging::{
     record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle, PluginOutput,
-    PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
+    PluginRegistry, QueueReceiver, QueueSink, RuntimeContext, TaskHandle,
 };
 use s3::{UploadSettings, Uploader};
 use serde::Deserialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     dir: String,
     #[serde(default = "default_prefix")]
@@ -101,7 +102,7 @@ impl LogPlugin for ArchivePlugin {
 }
 
 struct ArchiveHandle {
-    receiver: Option<mpsc::Receiver<LogRecord>>,
+    receiver: Option<QueueReceiver>,
     task: Option<TaskHandle>,
     settings: Settings,
 }
@@ -127,11 +128,7 @@ impl PluginHandle for ArchiveHandle {
     }
 }
 
-async fn run(
-    mut receiver: mpsc::Receiver<LogRecord>,
-    mut stop: watch::Receiver<bool>,
-    settings: Settings,
-) {
+async fn run(mut receiver: QueueReceiver, mut stop: watch::Receiver<bool>, settings: Settings) {
     let uploader = match &settings.upload {
         Some(upload) => match Uploader::new(upload) {
             Ok(uploader) => Some(uploader),
@@ -142,15 +139,46 @@ async fn run(
         },
         None => None,
     };
+    let markers = if uploader.is_some() {
+        match UploadedMarkers::prepare(&settings.dir) {
+            Ok(markers) => Some(markers),
+            Err(error) => {
+                warn_throttled(&LAST_WARN, "archive upload", &error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let sweep_dir = settings.dir.clone();
+    let sweep_prefix = settings.filename_prefix.clone();
+    let backfill = settings
+        .upload
+        .as_ref()
+        .is_some_and(|upload| upload.backfill);
+    let retry_interval = settings
+        .upload
+        .as_ref()
+        .map_or(Duration::from_secs(300), |upload| upload.retry_interval);
     let mut writer = ArchiveWriter::new(settings);
+    if backfill {
+        sweep(&uploader, &markers, &sweep_dir, &sweep_prefix, None).await;
+    }
+    let mut retry = tokio::time::interval(retry_interval);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    retry.tick().await;
     loop {
         tokio::select! {
+            _ = retry.tick() => {
+                let skip = writer.current_path().map(Path::to_path_buf);
+                sweep(&uploader, &markers, &sweep_dir, &sweep_prefix, skip).await;
+            }
             _ = stop.changed() => break,
             record = receiver.recv() => match record {
                 None => break,
                 Some(record) => {
                     let closed = tokio::task::block_in_place(|| writer.write(&record));
-                    handle_closed(&uploader, closed).await;
+                    handle_closed(&uploader, &markers, closed).await;
                 }
             },
         }
@@ -167,7 +195,11 @@ async fn run(
         Ok(Some(path)) => {
             if let Some(uploader) = &uploader {
                 match tokio::time::timeout(Duration::from_secs(2), uploader.put_file(&path)).await {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => {
+                        if let Some(markers) = &markers {
+                            tokio::task::block_in_place(|| markers.mark(&path));
+                        }
+                    }
                     Ok(Err(error)) => warn_throttled(&LAST_WARN, "archive upload", &error),
                     Err(_) => warn_throttled(
                         &LAST_WARN,
@@ -182,18 +214,121 @@ async fn run(
     }
 }
 
-async fn handle_closed(uploader: &Option<Uploader>, closed: Result<Option<PathBuf>, String>) {
+async fn handle_closed(
+    uploader: &Option<Uploader>,
+    markers: &Option<UploadedMarkers>,
+    closed: Result<Option<PathBuf>, String>,
+) {
     match closed {
         Ok(Some(path)) => {
             if let Some(uploader) = uploader {
-                if let Err(error) = uploader.put_file(&path).await {
-                    warn_throttled(&LAST_WARN, "archive upload", &error);
+                match uploader.put_file(&path).await {
+                    Ok(()) => {
+                        if let Some(markers) = markers {
+                            tokio::task::block_in_place(|| markers.mark(&path));
+                        }
+                    }
+                    Err(error) => warn_throttled(&LAST_WARN, "archive upload", &error),
                 }
             }
         }
         Ok(None) => {}
         Err(error) => warn_throttled(&LAST_WARN, "archive sink", &error),
     }
+}
+
+async fn sweep(
+    uploader: &Option<Uploader>,
+    markers: &Option<UploadedMarkers>,
+    dir: &str,
+    prefix: &str,
+    skip: Option<PathBuf>,
+) {
+    let (Some(uploader), Some(markers)) = (uploader, markers) else {
+        return;
+    };
+    let files = match tokio::task::block_in_place(|| archive_files(dir, prefix)) {
+        Ok(files) => files,
+        Err(error) => {
+            warn_throttled(&LAST_WARN, "archive upload", &error);
+            return;
+        }
+    };
+    for file in files {
+        if skip.as_deref() == Some(file.as_path()) {
+            continue;
+        }
+        if tokio::task::block_in_place(|| markers.is_marked(&file)) {
+            continue;
+        }
+        match uploader.put_file(&file).await {
+            Ok(()) => tokio::task::block_in_place(|| markers.mark(&file)),
+            Err(error) => warn_throttled(&LAST_WARN, "archive upload", &error),
+        }
+    }
+}
+
+/// Sidecar markers under `<dir>/.uploaded/`, one empty file per object
+/// already shipped, so restarts and retry sweeps skip them.
+struct UploadedMarkers {
+    dir: PathBuf,
+}
+
+impl UploadedMarkers {
+    fn prepare(archive_dir: &str) -> Result<Self, String> {
+        let dir = Path::new(archive_dir).join(".uploaded");
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("create {}: {error}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    fn path(&self, file: &Path) -> Option<PathBuf> {
+        file.file_name().map(|name| self.dir.join(name))
+    }
+
+    fn is_marked(&self, file: &Path) -> bool {
+        self.path(file).is_some_and(|path| path.exists())
+    }
+
+    fn mark(&self, file: &Path) {
+        if let Some(path) = self.path(file) {
+            let _ = std::fs::write(path, b"");
+        }
+    }
+
+    fn unmark(&self, file: &Path) {
+        if let Some(path) = self.path(file) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn archive_files(dir: &str, prefix: &str) -> Result<Vec<PathBuf>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("read {dir}: {error}")),
+    };
+    let prefix = format!("{prefix}.");
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with(&prefix)
+                            && (name.ends_with(".log")
+                                || name.ends_with(".log.gz")
+                                || name.ends_with(".log.zst"))
+                    })
+                && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
+        })
+        .collect();
+    files.sort();
+    Ok(files)
 }
 
 enum Encoder {
@@ -289,11 +424,17 @@ impl ArchiveWriter {
         };
         self.encoder = Some(encoder);
         self.current_key = Some(key.to_owned());
+        self.current_size = std::fs::metadata(&path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         self.current_path = Some(path);
         self.seq = seq;
-        self.current_size = 0;
         self.prune();
         Ok(())
+    }
+
+    fn current_path(&self) -> Option<&Path> {
+        self.current_path.as_deref()
     }
 
     fn finish(&mut self) -> Result<Option<PathBuf>, String> {
@@ -342,8 +483,12 @@ impl ArchiveWriter {
         files.sort();
         let keep = self.settings.max_files;
         if files.len() > keep {
+            let markers = UploadedMarkers {
+                dir: Path::new(&self.settings.dir).join(".uploaded"),
+            };
             for path in &files[..files.len() - keep] {
                 let _ = std::fs::remove_file(path);
+                markers.unmark(path);
             }
         }
     }
@@ -425,5 +570,62 @@ mod tests {
     #[test]
     fn register_exposes_the_archive_kind() {
         assert_eq!(register(PluginRegistry::new()).kinds(), vec!["archive"]);
+    }
+
+    #[test]
+    fn archive_files_filters_prefix_and_extensions() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let dir = directory.path();
+        for name in [
+            "admin.2026-12-03.log.gz",
+            "admin.2026-12-03.log.zst",
+            "admin.2026-12-03.log",
+            "other.2026-12-03.log.gz",
+            "admin.2026-12-03.log.gz.tmp",
+        ] {
+            std::fs::write(dir.join(name), b"x").expect("fixture");
+        }
+        std::fs::write(dir.join("admin.empty.log.gz"), b"").expect("fixture");
+        let files = archive_files(dir.to_str().expect("utf8"), "admin").expect("files");
+        assert_eq!(files.len(), 3, "{files:?}");
+    }
+
+    #[test]
+    fn markers_round_trip() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let markers =
+            UploadedMarkers::prepare(directory.path().to_str().expect("utf8")).expect("markers");
+        let file = directory.path().join("admin.2026-12-03.log.gz");
+        std::fs::write(&file, b"x").expect("fixture");
+        assert!(!markers.is_marked(&file));
+        markers.mark(&file);
+        assert!(markers.is_marked(&file));
+        markers.unmark(&file);
+        assert!(!markers.is_marked(&file));
+    }
+
+    #[test]
+    fn prune_drops_markers_with_old_files() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let dir = directory.path();
+        let names = [
+            "admin.2026-12-01.log.gz",
+            "admin.2026-12-02.log.gz",
+            "admin.2026-12-03.log.gz",
+        ];
+        for name in names {
+            std::fs::write(dir.join(name), b"x").expect("fixture");
+        }
+        let markers = UploadedMarkers::prepare(dir.to_str().expect("utf8")).expect("markers");
+        for name in names {
+            markers.mark(&dir.join(name));
+        }
+
+        let writer = ArchiveWriter::new(settings(dir, Compression::Gzip));
+        writer.prune();
+
+        assert!(!dir.join(names[0]).exists());
+        assert!(!dir.join(".uploaded").join(names[0]).exists());
+        assert!(dir.join(".uploaded").join(names[2]).exists());
     }
 }

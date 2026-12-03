@@ -13,6 +13,7 @@ use serde::Deserialize;
 static STORE: OnceLock<Arc<MemoryStore>> = OnceLock::new();
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     #[serde(default = "default_capacity")]
     capacity: usize,

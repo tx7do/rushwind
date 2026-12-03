@@ -1,6 +1,6 @@
 [package]
 name = "rushwind-logging-file"
-description = "Rolling file sink for RushWind logging: a non-blocking tracing-appender layer with text/JSON lines and rotation."
+description = "Rolling file sink for RushWind logging: a non-blocking layered writer with text/JSON lines, time rotation, size splits and retention."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,11 @@ workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+chrono = { workspace = true }
 rushwind-logging = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["json"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
