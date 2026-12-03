@@ -119,7 +119,9 @@ logger:
       subject: rushwind.logs
     - kind: sampling
       probability: 0.1
-      targets: [rushwind.http]
+      rules:
+        rushwind.http: { probability: 0.5 }
+        rushwind.storage: { every: 100 }
       inner:
         kind: file
         dir: ./logs
@@ -210,8 +212,8 @@ logging.shutdown().await;
 | `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
 | `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`；writer 用 `block_in_place`，需 multi-thread runtime |
 | `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
-| `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；`targets` 前缀列表只治理匹配 target，其余透传；`every`/`probability` 只能设一个 |
-| `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率）；`targets` 前缀列表只治理匹配 target，其余透传 |
+| `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；`every`/`probability` 只能设一个。`rules` 按 target 前缀给专属策略（最长前缀优先），未命中用顶层策略；顶层策略与 `rules` 都缺时默认 `every: 10`。`targets`（可选）只治理匹配前缀，其余透传 |
+| `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率）；`rules` 按 target 前缀给专属桶（最长前缀优先），未命中用顶层策略；顶层与 `rules` 至少要有一处 `max_per_second`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
 
 ## 写一个 sink 插件
