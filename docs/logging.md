@@ -35,6 +35,9 @@ rushwind-logging-otlp             kind: otlp（OTLP/HTTP JSON logs）
 rushwind-logging-journald         kind: journald（Unix 原生 journal 字段）
 rushwind-logging-redis            kind: redis（Redis Streams XADD）
 rushwind-logging-null             kind: discard（丢弃，测试/压测；`"null"` 需引号）
+rushwind-logging-memory           kind: memory（最近 N 条 ring buffer，供诊断端点）
+rushwind-logging-archive          kind: archive（JSONL + gzip/zstd 压缩、按天/时滚动）
+rushwind-logging-nats             kind: nats（NATS core 协议 PUB）
 ```
 
 ## 插件契约
@@ -105,6 +108,13 @@ logger:
     - kind: redis
       endpoint: "redis://127.0.0.1:6379"
       stream: rushwind:logs
+    - kind: archive
+      dir: ./logs/archive
+      rotation: daily
+      compression: gzip
+    - kind: nats
+      endpoint: "nats://127.0.0.1:4222"
+      subject: rushwind.logs
 ```
 
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
@@ -128,6 +138,9 @@ logger:
 | `logging-journald` | + `journald`（Unix） |
 | `logging-redis` | + `redis` |
 | `logging-null` | + `discard`/`"null"` |
+| `logging-memory` | + `memory`（bootstrap 重导出 `recent`/`snapshot`） |
+| `logging-archive` | + `archive` |
+| `logging-nats` | + `nats` |
 | `logging-all` | 全部 |
 
 应用入口：
@@ -173,7 +186,7 @@ logging.shutdown().await;
 
 | kind | 行为 |
 |---|---|
-| `syslog` | RFC 5424，`udp://` 或 `tcp://`；PRI/severity 按 facility+level，MSG 是结构化 JSON |
+| `syslog` | RFC 5424，`udp://`、`tcp://` 或 `tls://`（系统根/可选 `ca_file`）；PRI/severity 按 facility+level，MSG 是结构化 JSON |
 | `loki` | Loki push API，按配置 labels + `level` 分组成 streams，line 是 JSON record |
 | `otlp` | OTLP/HTTP JSON `resourceLogs`；service.name/resource attributes、severity 映射、字段转 AnyValue |
 | `journald` | Unix 原生 journal 字段（PRIORITY/SYSLOG_IDENTIFIER/MESSAGE/RUSHWIND_*）；非 Unix 构建报错 |

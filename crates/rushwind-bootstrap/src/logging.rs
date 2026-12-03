@@ -14,6 +14,8 @@
 use std::path::Path;
 
 pub use rushwind_logging::{Logging, LoggingConfig, PluginRegistry, RuntimeContext};
+#[cfg(feature = "logging-memory")]
+pub use rushwind_logging_memory::{recent, snapshot};
 
 /// The registry of every built-in sink enabled by the `logging*`
 /// features. `logging` itself always brings stdout/stderr.
@@ -40,6 +42,12 @@ pub fn default_registry() -> PluginRegistry {
     let registry = rushwind_logging_journald::register(registry);
     #[cfg(feature = "logging-redis")]
     let registry = rushwind_logging_redis::register(registry);
+    #[cfg(feature = "logging-memory")]
+    let registry = rushwind_logging_memory::register(registry);
+    #[cfg(feature = "logging-archive")]
+    let registry = rushwind_logging_archive::register(registry);
+    #[cfg(feature = "logging-nats")]
+    let registry = rushwind_logging_nats::register(registry);
     registry
 }
 

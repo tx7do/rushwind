@@ -2,7 +2,10 @@
 //! The message body is the structured JSON record, so receivers can
 //! index every field instead of parsing a formatted line.
 
+use std::fs::File;
+use std::io::BufReader;
 use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,10 +14,13 @@ use rushwind_logging::{
     de_duration, record_layer, warn_throttled, LogPlugin, LogRecord, OutputConfig, PluginHandle,
     PluginOutput, PluginRegistry, QueueSink, RuntimeContext, TaskHandle,
 };
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
+use tokio_rustls::TlsConnector;
 
 static LAST_WARN: AtomicU64 = AtomicU64::new(0);
 
@@ -27,6 +33,10 @@ struct Settings {
     hostname: String,
     #[serde(default = "default_facility")]
     facility: u8,
+    #[serde(default)]
+    server_name: Option<String>,
+    #[serde(default)]
+    ca_file: Option<String>,
     #[serde(default = "default_queue_capacity")]
     queue_capacity: usize,
     #[serde(
@@ -46,8 +56,11 @@ impl LogPlugin for SyslogPlugin {
 
     fn build(&self, output: &OutputConfig) -> Result<PluginOutput, String> {
         let settings: Settings = output.settings_as()?;
-        if !(settings.endpoint.starts_with("udp://") || settings.endpoint.starts_with("tcp://")) {
-            return Err("endpoint must be udp://host:port or tcp://host:port".to_owned());
+        if !(settings.endpoint.starts_with("udp://")
+            || settings.endpoint.starts_with("tcp://")
+            || settings.endpoint.starts_with("tls://"))
+        {
+            return Err("endpoint must be udp://, tcp:// or tls:// host:port".to_owned());
         }
         if settings.endpoint[6..].trim().is_empty() {
             return Err("endpoint address is empty".to_owned());
@@ -90,9 +103,14 @@ impl PluginHandle for SyslogHandle {
             .receiver
             .take()
             .ok_or_else(|| "syslog sink started twice".to_owned())?;
+        let tls = if self.settings.endpoint.starts_with("tls://") {
+            Some(build_tls(&self.settings)?)
+        } else {
+            None
+        };
         let (stop_tx, stop_rx) = watch::channel(false);
         let settings = self.settings.clone();
-        let join = tokio::spawn(run(receiver, stop_rx, settings));
+        let join = tokio::spawn(run(receiver, stop_rx, settings, tls));
         self.task = Some(TaskHandle::new(stop_tx, join));
         Ok(())
     }
@@ -108,6 +126,7 @@ async fn run(
     mut receiver: mpsc::Receiver<LogRecord>,
     mut stop: watch::Receiver<bool>,
     settings: Settings,
+    tls: Option<TlsConnector>,
 ) {
     let udp = settings.endpoint.starts_with("udp://");
     let address = settings.endpoint[6..].trim().to_owned();
@@ -123,7 +142,7 @@ async fn run(
     } else {
         None
     };
-    let mut tcp: Option<TcpStream> = None;
+    let mut connection: Option<Box<dyn AsyncWrite + Unpin + Send>> = None;
 
     loop {
         tokio::select! {
@@ -139,11 +158,16 @@ async fn run(
                         continue;
                     }
 
-                    if tcp.is_none() {
-                        match tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&address)).await {
-                            Ok(Ok(stream)) => tcp = Some(stream),
+                    if connection.is_none() {
+                        match tokio::time::timeout(
+                            Duration::from_secs(2),
+                            connect_stream(&address, tls.as_ref(), &settings),
+                        )
+                        .await
+                        {
+                            Ok(Ok(stream)) => connection = Some(stream),
                             Ok(Err(error)) => {
-                                warn_throttled(&LAST_WARN, "syslog sink", &format!("connect {address}: {error}"));
+                                warn_throttled(&LAST_WARN, "syslog sink", &error);
                                 sleep_or_stop(&mut stop, settings.reconnect_interval).await;
                                 continue;
                             }
@@ -154,18 +178,74 @@ async fn run(
                             }
                         }
                     }
-                    if let Some(stream) = tcp.as_mut() {
+                    if let Some(stream) = connection.as_mut() {
                         let mut framed = line;
                         framed.push('\n');
                         if let Err(error) = stream.write_all(framed.as_bytes()).await {
                             warn_throttled(&LAST_WARN, "syslog sink", &format!("write {address}: {error}"));
-                            tcp = None;
+                            connection = None;
                         }
                     }
                 }
             },
         }
     }
+}
+
+async fn connect_stream(
+    address: &str,
+    tls: Option<&TlsConnector>,
+    settings: &Settings,
+) -> Result<Box<dyn AsyncWrite + Unpin + Send>, String> {
+    let tcp = TcpStream::connect(address)
+        .await
+        .map_err(|error| format!("connect {address}: {error}"))?;
+    let Some(connector) = tls else {
+        return Ok(Box::new(tcp));
+    };
+    let host = settings
+        .server_name
+        .clone()
+        .unwrap_or_else(|| host_of(address));
+    let name = ServerName::try_from(host.clone())
+        .map_err(|error| format!("invalid TLS server name `{host}`: {error}"))?;
+    let stream = connector
+        .connect(name, tcp)
+        .await
+        .map_err(|error| format!("tls handshake {address}: {error}"))?;
+    Ok(Box::new(stream))
+}
+
+fn host_of(address: &str) -> String {
+    let host = address
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(address);
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned()
+}
+
+fn build_tls(settings: &Settings) -> Result<TlsConnector, String> {
+    let mut roots = RootCertStore::empty();
+    if let Some(path) = &settings.ca_file {
+        let file = File::open(path).map_err(|error| format!("open CA {path}: {error}"))?;
+        let mut reader = BufReader::new(file);
+        let certs = rustls_pemfile::certs(&mut reader)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("read CA {path}: {error}"))?;
+        for cert in certs {
+            roots
+                .add(cert)
+                .map_err(|error| format!("add CA {path}: {error}"))?;
+        }
+    } else {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
 }
 
 async fn sleep_or_stop(stop: &mut watch::Receiver<bool>, duration: Duration) {
@@ -262,6 +342,8 @@ mod tests {
             app_name: "admin".to_owned(),
             hostname: "-".to_owned(),
             facility: 1,
+            server_name: None,
+            ca_file: None,
             queue_capacity: 8,
             reconnect_interval: Duration::from_secs(1),
         }

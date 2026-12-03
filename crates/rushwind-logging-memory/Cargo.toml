@@ -1,0 +1,15 @@
+[package]
+name = "rushwind-logging-memory"
+description = "In-memory ring-buffer sink for RushWind logging: keeps the most recent N records for diagnostics endpoints and tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rushwind-logging = { workspace = true }
+serde = { workspace = true, features = ["derive"] }

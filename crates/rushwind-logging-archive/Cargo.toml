@@ -1,0 +1,24 @@
+[package]
+name = "rushwind-logging-archive"
+description = "Compressed rotating archive sink for RushWind logging: JSON lines in gzip/zstd/plain files with daily or hourly rotation and retention."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+flate2 = "1"
+rushwind-logging = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+zstd = "0.13"
+
+[dev-dependencies]
+tempfile = { workspace = true }

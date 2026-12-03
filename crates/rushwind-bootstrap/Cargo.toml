@@ -45,6 +45,12 @@ logging-otlp = ["logging", "dep:rushwind-logging-otlp"]
 logging-journald = ["logging", "dep:rushwind-logging-journald"]
 # The Redis Streams sink.
 logging-redis = ["logging", "dep:rushwind-logging-redis"]
+# The in-memory ring buffer (diagnostics endpoints).
+logging-memory = ["logging", "dep:rushwind-logging-memory"]
+# The compressed rotating archive sink.
+logging-archive = ["logging", "dep:rushwind-logging-archive"]
+# The NATS core-protocol sink.
+logging-nats = ["logging", "dep:rushwind-logging-nats"]
 # Every built-in sink family.
 logging-all = [
     "logging",
@@ -58,6 +64,9 @@ logging-all = [
     "logging-otlp",
     "logging-journald",
     "logging-redis",
+    "logging-memory",
+    "logging-archive",
+    "logging-nats",
 ]
 
 [dependencies]
@@ -105,6 +114,9 @@ rushwind-logging-loki = { workspace = true, optional = true }
 rushwind-logging-otlp = { workspace = true, optional = true }
 rushwind-logging-journald = { workspace = true, optional = true }
 rushwind-logging-redis = { workspace = true, optional = true }
+rushwind-logging-memory = { workspace = true, optional = true }
+rushwind-logging-archive = { workspace = true, optional = true }
+rushwind-logging-nats = { workspace = true, optional = true }
 
 [dev-dependencies]
 rushwind-storage-memory = { workspace = true }

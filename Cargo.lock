@@ -6953,12 +6953,15 @@ dependencies = [
  "rushwind-http",
  "rushwind-lock",
  "rushwind-logging",
+ "rushwind-logging-archive",
  "rushwind-logging-database",
  "rushwind-logging-file",
  "rushwind-logging-fluent",
  "rushwind-logging-http",
  "rushwind-logging-journald",
  "rushwind-logging-loki",
+ "rushwind-logging-memory",
+ "rushwind-logging-nats",
  "rushwind-logging-null",
  "rushwind-logging-otlp",
  "rushwind-logging-redis",
@@ -7557,6 +7560,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-logging-archive"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "flate2",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "rushwind-logging-database"
 version = "0.0.1"
 dependencies = [
@@ -7632,6 +7650,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-logging-memory"
+version = "0.0.1"
+dependencies = [
+ "rushwind-logging",
+ "serde",
+]
+
+[[package]]
+name = "rushwind-logging-nats"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rushwind-logging-null"
 version = "0.0.1"
 dependencies = [
@@ -7682,9 +7720,13 @@ dependencies = [
  "async-trait",
  "chrono",
  "rushwind-logging",
+ "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
