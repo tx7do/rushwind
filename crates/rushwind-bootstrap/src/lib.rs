@@ -175,6 +175,8 @@ use rushwind_metrics_prometheus::PrometheusMetrics;
 use rushwind_tracer::{SdkTracerProvider, TracerProviderBuilder};
 
 mod config;
+#[cfg(feature = "logging")]
+pub mod logging;
 #[cfg(test)]
 mod tests;
 mod wire;

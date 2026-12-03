@@ -21,7 +21,7 @@
 Most ecosystems split framework and plugins across repositories: the framework repo handles lifecycle and contracts, while the "plugins" — transports, storage, messaging — live in separate repos whose versions drift and whose gates differ. RushWind is two-in-one: **the framework core and every plugin domain evolve in the same workspace**, under the same conformance-suite standard and the same acceptance bar — a green `cargo test` is the definition of conformant.
 
 - **The framework half**: a lifecycle-orchestration core + the transport contract layer + nine protocol-stack adapters (axum / WebSocket / QUIC / WebTransport / HTTP/3 / gRPC / MQTT / SSE / cron).
-- **The plugin half**: 20 capability domains — storage, vector retrieval, security (authn / authz / password hashing), config, registry, observability (metrics / tracing / health), resilience (retry / rate limiting / circuit breaking), cache, distributed locks, messaging, transactions, task queues, encoding, scripting, AI, object storage.
+- **The plugin half**: 21 capability domains — storage, vector retrieval, security (authn / authz / password hashing), config, registry, observability (logging / metrics / tracing / health), resilience (retry / rate limiting / circuit breaking), cache, distributed locks, messaging, transactions, task queues, encoding, scripting, AI, object storage.
 
 Two-in-one does not mean batteries-included — the single repo is a development view, not a link view: engines you don't use never enter your dependency tree, and domains connect only through their contract crates. The core still contains no logging, no registry, no config center: those are bricks, not the baseplate.
 
@@ -205,6 +205,8 @@ The first two sections are the framework (orchestration + transport contracts + 
 
 | Location | Responsibility |
 |:---|:---|
+| `crates/rushwind-logging` | Logging contract: the one `tracing` subscriber skeleton, a `kind`-keyed plugin registry, event+span field capture, and the `Logging` lifecycle (start/shutdown) |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http}` | Logging sink plugin family: stdout/stderr, rolling files, a Postgres runtime-log table (auto-created), Fluentd forward, HTTP webhooks; assembled by bootstrap's `logging-*` features |
 | `crates/rushwind-metrics` | Metrics contract: the `Metrics` trait (counter add / histogram record / gauge set), label canonical ordering, recording never fails the caller |
 | `crates/rushwind-metrics-prometheus` | Prometheus engine: lazy registration by name + per-class cache tables, `encode()` renders the text format for the /metrics route |
 | `crates/rushwind-metrics-otel` | OTel engine: OTLP export (gRPC / HTTP binary protobuf), lazy instrument cache, gauge via an up-down counter stand-in |
@@ -345,6 +347,7 @@ Every phase's budget is minted fresh **at the moment that phase begins**, never 
 |:---|:---|
 | [docs/architecture.md](./docs/architecture.md) | Architecture and contract semantics: budgets, shutdown mapping, conformance-suite case inventory (Chinese) |
 | [docs/http-edge.md](./docs/http-edge.md) | HTTP edge and middleware stack design (Chinese) |
+| [docs/logging.md](./docs/logging.md) | Logging subsystem: subscriber skeleton, sink plugin contract, bootstrap features, lifecycle and failure semantics (Chinese) |
 | [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC session middleware contract (Chinese) |
 | [docs/security-authn-authz.md](./docs/security-authn-authz.md) | Authn/authz layer contracts and threat-surface notes (Chinese) |
 | [docs/threat-model.md](./docs/threat-model.md) | Threat model (Chinese) |

@@ -1,0 +1,22 @@
+[package]
+name = "rushwind-logging-database"
+description = "Postgres database sink for RushWind logging: batched inserts into a runtime-log table over a logging-off pool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+rushwind-logging = { workspace = true }
+sea-orm = { workspace = true, features = ["with-chrono"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+chrono = { workspace = true }

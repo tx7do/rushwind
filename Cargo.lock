@@ -6952,6 +6952,12 @@ dependencies = [
  "rushwind-health",
  "rushwind-http",
  "rushwind-lock",
+ "rushwind-logging",
+ "rushwind-logging-database",
+ "rushwind-logging-file",
+ "rushwind-logging-fluent",
+ "rushwind-logging-http",
+ "rushwind-logging-stdout",
  "rushwind-metrics",
  "rushwind-metrics-prometheus",
  "rushwind-oss",
@@ -6971,6 +6977,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -7526,6 +7533,82 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "rushwind-logging"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rushwind-logging-database"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-logging",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-file"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rushwind-logging",
+ "serde",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rushwind-logging-fluent"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rmp-serde",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-http"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest 0.12.28",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-stdout"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rushwind-logging",
+ "serde",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -9894,6 +9977,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "symlink"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10528,6 +10617,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-appender"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+dependencies = [
+ "crossbeam-channel",
+ "symlink",
+ "thiserror 2.0.21",
+ "time",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "tracing-attributes"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10560,6 +10662,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704b1aeb7be0d0a84fc9828cae51dab5970fee5088f83d1dd7ee6f6246fc6ff1"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10569,12 +10681,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]

@@ -21,7 +21,7 @@
 多くのエコシステムでは、フレームワークとプラグインはリポジトリが分かれています。フレームワークのリポジトリはライフサイクルと契約だけを担い、トランスポート・ストレージ・メッセージングといった「プラグイン」は別リポジトリに散らばり、バージョンはそれぞれに漂移し、ゲートもバラバラです。RushWind はこの二層をひとつにまとめました：**フレームワークのコアと全プラグインドメインが同一のワークスペースで一緒に進化します**——同じ適合性スイートの基準、そして同じ受け入れ基準「`cargo test` 全緑＝適合」のもとで。
 
 - **フレームワーク半分**：ライフサイクル編成コア + トランスポート契約層 + 9 つのプロトコルスタック・アダプター（axum / WebSocket / QUIC / WebTransport / HTTP/3 / gRPC / MQTT / SSE / cron）。
-- **プラグイン半分**：20 の能力ドメイン——ストレージ、ベクトル検索、セキュリティ（認証／認可／パスワードハッシュ）、設定、レジストリ、オブザーバビリティ（メトリクス／トレーシング／ヘルスチェック）、レジリエンス（リトライ／レートリミット／サーキットブレーカー）、キャッシュ、分散ロック、メッセージング、トランザクション、タスクキュー、エンコーディング、スクリプト、AI、オブジェクトストレージ。
+- **プラグイン半分**：21 の能力ドメイン——ストレージ、ベクトル検索、セキュリティ（認証／認可／パスワードハッシュ）、設定、レジストリ、オブザーバビリティ（ログ／メトリクス／トレーシング／ヘルスチェック）、レジリエンス（リトライ／レートリミット／サーキットブレーカー）、キャッシュ、分散ロック、メッセージング、トランザクション、タスクキュー、エンコーディング、スクリプト、AI、オブジェクトストレージ。
 
 ひとつのリポジトリはオールインワンを意味しません——単一リポジトリは開発のビューであって、リンクのビューではありません。使わないエンジンは依存ツリーに入らず、ドメイン同士は契約 crate だけで繋がります。コアにロギングも、レジストリも、設定センターも含まれない姿勢は変わりません：それらはブロックであって、土板ではありません。
 
@@ -205,6 +205,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | 位置 | 責務 |
 |:---|:---|
+| `crates/rushwind-logging` | ログ契約：唯一の `tracing` サブスクライバ骨格、`kind` キーのプラグインレジストリ、イベント+span フィールド捕捉、`Logging` ライフサイクル（start/shutdown） |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http}` | ログ sink プラグイン群：stdout/stderr、ローテーションするファイル、Postgres 実行ログ表（自動作成）、Fluentd forward、HTTP webhook。bootstrap の `logging-*` feature で組み立てる |
 | `crates/rushwind-metrics` | メトリクス契約：`Metrics` trait（counter 加算 / histogram 記録 / gauge 設定）、ラベルの正規順序、記録が呼び出し側を失敗させることはない |
 | `crates/rushwind-metrics-prometheus` | Prometheus エンジン：名前ごとの遅延登録 + クラス別キャッシュ表、`encode()` がテキスト形式を描画して /metrics ルートに掲げる |
 | `crates/rushwind-metrics-otel` | OTel エンジン：OTLP エクスポート（gRPC／HTTP バイナリ protobuf）、計器の遅延生成キャッシュ、gauge は up-down counter で代位 |
@@ -345,6 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 |:---|:---|
 | [docs/architecture.md](./docs/architecture.md) | アーキテクチャと契約意味論：予算、シャットダウン・マッピング、適合スイートの用例目録（中国語） |
 | [docs/http-edge.md](./docs/http-edge.md) | HTTP エッジとミドルウェアスタックの設計（中国語） |
+| [docs/logging.md](./docs/logging.md) | ログサブシステム：サブスクライバ骨格、sink プラグイン契約、bootstrap feature、ライフサイクルと失敗セマンティクス（中国語） |
 | [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC セッション・ミドルウェア契約（中国語） |
 | [docs/security-authn-authz.md](./docs/security-authn-authz.md) | 認証／認可層の契約と脅威面速記（中国語） |
 | [docs/threat-model.md](./docs/threat-model.md) | 脅威モデル（中国語） |

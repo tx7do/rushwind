@@ -8,6 +8,7 @@
 |:---|:---|:---|
 | `rushwind-transport` | `tokio-util`（仅 `CancellationToken` 包装） | 契约：`Server` trait、`StopSignal`、`Instance`、`ServerError`。**唯一允许"只有接口"的 crate** |
 | `rushwind-core` | `tokio`（signal/time/sync）、`futures`（`FuturesUnordered`、`catch_unwind`） | 生命周期编排。不持有任何业务概念 |
+| `rushwind-logging` | `tracing`、`tracing-subscriber`、`serde`、`serde_yaml`、`tokio`（sync/time） | 日志契约与运行时：唯一订阅者骨架、`kind` 插件注册表、事件+span 字段捕获、`Logging` 生命周期。sink 实现在 `rushwind-logging-<sink>` 引擎 crate |
 | `rushwind-storage` | 无（刻意零依赖） | 存储契约：`Repository` trait、`Schema`/`Record`/`Value` 动态协议、三种分页、过滤器树、Viewer 租户、审计钩子 |
 | `rushwind-storage-cache` | `tokio`（仅 oneshot） | Cache-Aside 装饰器：SingleFlight 合并发、作用域键、generation 防陈旧回填。任意 `Repository` 之上可叠 |
 | `rushwind-testkit` | 上两者 + `tokio::time`（探针延迟） | 一致性套件（传输 + 存储两套）。见文末清单 |

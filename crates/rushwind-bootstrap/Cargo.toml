@@ -21,6 +21,26 @@ metrics = ["dep:rushwind-metrics-prometheus", "rushwind-http/metrics"]
 # OTLP tracer-provider assembly from the tracer wire shape. Optional
 # because the OTLP exporter tree (tonic included) is heavyweight.
 trace = ["dep:rushwind-tracer"]
+# Process-level logging: the core subscriber + stdout/stderr sinks.
+# Optional so the bootstrap contract stays dependency-light; the extra
+# sink families are separate features/crates.
+logging = ["dep:rushwind-logging", "dep:rushwind-logging-stdout"]
+# The rolling-file sink.
+logging-file = ["logging", "dep:rushwind-logging-file"]
+# The Postgres runtime-log table sink.
+logging-database = ["logging", "dep:rushwind-logging-database"]
+# The Fluentd forward sink.
+logging-fluent = ["logging", "dep:rushwind-logging-fluent"]
+# The HTTP webhook sink (cloud-vendor collector bridge).
+logging-http = ["logging", "dep:rushwind-logging-http"]
+# Every built-in sink family.
+logging-all = [
+    "logging",
+    "logging-file",
+    "logging-database",
+    "logging-fluent",
+    "logging-http",
+]
 
 [dependencies]
 rushwind-core = { workspace = true }
@@ -55,6 +75,12 @@ tracing = { workspace = true }
 rushwind-health = { workspace = true, optional = true }
 rushwind-metrics-prometheus = { workspace = true, optional = true }
 rushwind-tracer = { workspace = true, optional = true }
+rushwind-logging = { workspace = true, optional = true }
+rushwind-logging-stdout = { workspace = true, optional = true }
+rushwind-logging-file = { workspace = true, optional = true }
+rushwind-logging-database = { workspace = true, optional = true }
+rushwind-logging-fluent = { workspace = true, optional = true }
+rushwind-logging-http = { workspace = true, optional = true }
 
 [dev-dependencies]
 rushwind-storage-memory = { workspace = true }
@@ -63,3 +89,4 @@ rushwind-authn-noop = { workspace = true }
 rushwind-authz-acl = { workspace = true }
 rushwind-script-lua = { workspace = true }
 tokio = { workspace = true, features = ["macros", "io-util", "net", "rt", "time"] }
+tempfile = { workspace = true }

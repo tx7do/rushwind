@@ -21,7 +21,7 @@
 多数生态把框架和插件分仓：框架仓只管生命周期与契约，传输、存储、消息这些"插件"散落在外部仓，版本各自漂移、门禁各自为政。RushWind 二合一：**同一个 workspace 里，框架核心与全部插件域一起演进**——同一个一致性套件标准、同一条 "`cargo test` 全绿即合规" 的验收线。
 
 - **框架半**：生命周期编排核心 + 传输契约层 + 九个协议栈适配器（axum / WebSocket / QUIC / WebTransport / HTTP/3 / gRPC / MQTT / SSE / cron）。
-- **插件半**：20 个能力域——存储、向量检索、安全（认证/鉴权/密码哈希）、配置、注册中心、可观测（指标/追踪/健康检查）、弹性（重试/限流/熔断）、缓存、分布式锁、消息、事务、任务队列、编码、脚本、AI、对象存储。
+- **插件半**：21 个能力域——存储、向量检索、安全（认证/鉴权/密码哈希）、配置、注册中心、可观测（日志/指标/追踪/健康检查）、弹性（重试/限流/熔断）、缓存、分布式锁、消息、事务、任务队列、编码、脚本、AI、对象存储。
 
 二合一不等于全家桶——单仓是开发视图，不是链接视图：你不用的引擎不会进你的依赖树，域与域之间只通过契约 crate 相连。核心依旧不含日志、不含注册中心、不含配置中心：那些是积木，不是底板。
 
@@ -206,6 +206,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | 位置 | 职责 |
 |:---|:---|
+| `crates/rushwind-logging` | 日志契约：唯一 `tracing` 订阅者骨架、`kind` 插件注册表、事件+span 字段捕获、`Logging` 生命周期（start/shutdown） |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http}` | 日志 sink 插件族：stdout/stderr、滚动文件、Postgres 运行日志表（自动建表）、Fluentd forward、HTTP webhook；由 bootstrap `logging-*` feature 装配 |
 | `crates/rushwind-metrics` | 指标契约：`Metrics` trait（counter 累加 / histogram 记录 / gauge 设置），标签规范化排序，记录永不失败调用方 |
 | `crates/rushwind-metrics-prometheus` | Prometheus 引擎：按名懒注册 + 每类缓存表，`encode()` 渲染文本格式挂 /metrics 路由 |
 | `crates/rushwind-metrics-otel` | OTel 引擎：OTLP 导出（gRPC/HTTP 二进制 protobuf），仪表懒创建缓存，gauge 以 up-down counter 代位 |
@@ -355,6 +357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 |:---|:---|
 | [docs/architecture.md](./docs/architecture.md) | 架构与契约语义规范：预算、停机映射、一致性套件用例清单 |
 | [docs/http-edge.md](./docs/http-edge.md) | HTTP 边缘与中间件栈设计 |
+| [docs/logging.md](./docs/logging.md) | 日志子系统：订阅者骨架、sink 插件契约、bootstrap features、生命周期与失败语义 |
 | [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC 会话中间件契约 |
 | [docs/security-authn-authz.md](./docs/security-authn-authz.md) | 认证/鉴权层契约与威胁面速记 |
 | [docs/threat-model.md](./docs/threat-model.md) | 威胁模型 |

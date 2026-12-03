@@ -1,0 +1,22 @@
+[package]
+name = "rushwind-logging-fluent"
+description = "Fluentd forward sink for RushWind logging: TCP + MessagePack frames over a bounded queue."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+rmp-serde = { workspace = true }
+rushwind-logging = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+chrono = { workspace = true }
+serde_json = { workspace = true }

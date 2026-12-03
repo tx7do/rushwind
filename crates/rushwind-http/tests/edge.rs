@@ -616,8 +616,12 @@ async fn standalone_recovery_reports_method_and_path_only() {
         .iter()
         .find(|r| r.message.contains("solo-boom"))
         .expect("the panic report delivered");
-    assert!(report.context.contains(&("method".to_owned(), "GET".to_owned())));
-    assert!(report.context.contains(&("path".to_owned(), "/solo-boom".to_owned())));
+    assert!(report
+        .context
+        .contains(&("method".to_owned(), "GET".to_owned())));
+    assert!(report
+        .context
+        .contains(&("path".to_owned(), "/solo-boom".to_owned())));
     assert!(
         !report.context.iter().any(|(k, _)| k == "request_id"),
         "standalone recovery has no request id to attach"

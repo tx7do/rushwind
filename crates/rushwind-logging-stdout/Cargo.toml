@@ -1,0 +1,18 @@
+[package]
+name = "rushwind-logging-stdout"
+description = "Stream sinks (stdout/stderr) for RushWind logging: non-blocking text or JSON lines over tracing-subscriber fmt layers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+rushwind-logging = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["json"] }

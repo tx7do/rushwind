@@ -60,6 +60,12 @@ rushwind-workflow-conductor = { path = "crates/rushwind-workflow-conductor", ver
 
 rushwind-cache = { path = "crates/rushwind-cache", version = "0.0.1" }
 rushwind-cache-redis = { path = "crates/rushwind-cache-redis", version = "0.0.1" }
+rushwind-logging = { path = "crates/rushwind-logging", version = "0.0.1" }
+rushwind-logging-stdout = { path = "crates/rushwind-logging-stdout", version = "0.0.1" }
+rushwind-logging-file = { path = "crates/rushwind-logging-file", version = "0.0.1" }
+rushwind-logging-database = { path = "crates/rushwind-logging-database", version = "0.0.1" }
+rushwind-logging-fluent = { path = "crates/rushwind-logging-fluent", version = "0.0.1" }
+rushwind-logging-http = { path = "crates/rushwind-logging-http", version = "0.0.1" }
 rushwind-ai = { path = "crates/rushwind-ai", version = "0.0.1" }
 rushwind-health = { path = "crates/rushwind-health", version = "0.0.1" }
 rushwind-ratelimit = { path = "crates/rushwind-ratelimit", version = "0.0.1" }
@@ -155,7 +161,9 @@ rushwind-encoding-xml = { path = "crates/rushwind-encoding-xml", version = "0.0.
 rushwind-encoding-proto = { path = "crates/rushwind-encoding-proto", version = "0.0.1" }
 rushwind-http = { path = "crates/rushwind-http", version = "0.0.1" }
 tracing = "0.1"
-tracing-subscriber = "0.3"
+tracing-appender = "0.2"
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # The document-store engine: the official MongoDB driver (bson comes with it).
 mongodb = "3"
