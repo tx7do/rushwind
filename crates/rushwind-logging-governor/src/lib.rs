@@ -18,6 +18,8 @@ struct SamplingSettings {
     every: Option<usize>,
     #[serde(default)]
     probability: Option<f64>,
+    #[serde(default)]
+    targets: Vec<String>,
     inner: Value,
 }
 
@@ -26,6 +28,8 @@ struct RateLimitSettings {
     max_per_second: u32,
     #[serde(default)]
     burst: Option<u32>,
+    #[serde(default)]
+    targets: Vec<String>,
     inner: Value,
 }
 
@@ -117,12 +121,29 @@ impl LogPlugin for SamplingPlugin {
                 );
             }
         };
+        if settings
+            .targets
+            .iter()
+            .any(|target| target.trim().is_empty())
+        {
+            return Err("targets carries an empty entry".to_owned());
+        }
         let sampler = Arc::new(sampler);
+        let targets = settings.targets;
         let inner_output: OutputConfig =
             serde_yaml::from_value(settings.inner).map_err(|error| format!("inner: {error}"))?;
         let inner = build_inner(&inner_output, registry)?;
 
-        let sample = tracing_subscriber::filter::filter_fn(move |_meta| sampler.allow());
+        let sample = tracing_subscriber::filter::filter_fn(move |meta| {
+            if !targets.is_empty()
+                && !targets
+                    .iter()
+                    .any(|target| meta.target().starts_with(target))
+            {
+                return true;
+            }
+            sampler.allow()
+        });
         let layer = inner
             .layer
             .with_filter(filter_for(
@@ -165,10 +186,25 @@ impl LogPlugin for RateLimitPlugin {
             serde_yaml::from_value(settings.inner).map_err(|error| format!("inner: {error}"))?;
         let inner = build_inner(&inner_output, registry)?;
 
+        if settings
+            .targets
+            .iter()
+            .any(|target| target.trim().is_empty())
+        {
+            return Err("targets carries an empty entry".to_owned());
+        }
         let rate = f64::from(settings.max_per_second);
         let burst = f64::from(settings.burst.unwrap_or(settings.max_per_second));
         let bucket = Arc::new(Mutex::new(Bucket::new(burst)));
-        let rate = tracing_subscriber::filter::filter_fn(move |_meta| {
+        let targets = settings.targets;
+        let rate = tracing_subscriber::filter::filter_fn(move |meta| {
+            if !targets.is_empty()
+                && !targets
+                    .iter()
+                    .any(|target| meta.target().starts_with(target))
+            {
+                return true;
+            }
             let mut bucket = bucket.lock().expect("rate limit lock");
             bucket.allow(rate, burst)
         });
@@ -222,6 +258,7 @@ mod tests {
         let settings: SamplingSettings =
             serde_yaml::from_str("every: 3\ninner:\n  kind: discard\n").expect("settings");
         assert_eq!(settings.every, Some(3));
+        assert!(settings.targets.is_empty());
         let inner: OutputConfig = serde_yaml::from_value(settings.inner).expect("inner");
         assert_eq!(inner.kind, "discard");
     }
