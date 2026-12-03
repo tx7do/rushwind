@@ -1,11 +1,11 @@
-//! Sink decorators: `sampling` keeps one event in N, `rate_limit` caps
-//! events per second. Both wrap an `inner` sink declared with the same
-//! shape as a normal output, so any registered plugin can be governed
-//! without changing that plugin.
+//! Sink decorators: `sampling` keeps one event in N or samples by
+//! probability, `rate_limit` applies a token bucket. Both wrap an
+//! `inner` sink declared with the same shape as a normal output, so any
+//! registered plugin can be governed without changing that plugin.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rushwind_logging::{filter_for, LogPlugin, OutputConfig, PluginOutput, PluginRegistry};
 use serde::Deserialize;
@@ -14,15 +14,68 @@ use tracing_subscriber::layer::Layer;
 
 #[derive(Debug, Clone, Deserialize)]
 struct SamplingSettings {
-    #[serde(default = "default_every")]
-    every: usize,
+    #[serde(default)]
+    every: Option<usize>,
+    #[serde(default)]
+    probability: Option<f64>,
     inner: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct RateLimitSettings {
     max_per_second: u32,
+    #[serde(default)]
+    burst: Option<u32>,
     inner: Value,
+}
+
+enum Sampler {
+    Every { counter: AtomicUsize, every: usize },
+    Probability { state: AtomicU64, probability: f64 },
+}
+
+impl Sampler {
+    fn allow(&self) -> bool {
+        match self {
+            Self::Every { counter, every } => counter.fetch_add(1, Ordering::Relaxed) % *every == 0,
+            Self::Probability { state, probability } => {
+                let mut seed = state.load(Ordering::Relaxed);
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                state.store(seed, Ordering::Relaxed);
+                let unit = (seed >> 11) as f64 / ((1u64 << 53) as f64);
+                unit < *probability
+            }
+        }
+    }
+}
+
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(burst: f64) -> Self {
+        Self {
+            tokens: burst,
+            last: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self, rate: f64, burst: f64) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * rate).min(burst);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// The sampling decorator (`kind: sampling`).
@@ -43,17 +96,33 @@ impl LogPlugin for SamplingPlugin {
         registry: &PluginRegistry,
     ) -> Result<PluginOutput, String> {
         let settings: SamplingSettings = output.settings_as()?;
-        if settings.every == 0 {
-            return Err("every must be > 0".to_owned());
-        }
+        let sampler = match (settings.every, settings.probability) {
+            (Some(every), None) if every > 0 => Sampler::Every {
+                counter: AtomicUsize::new(0),
+                every,
+            },
+            (None, Some(probability)) if (0.0..=1.0).contains(&probability) => {
+                Sampler::Probability {
+                    state: AtomicU64::new(0x9E37_79B9_7F4A_7C15),
+                    probability,
+                }
+            }
+            (None, None) => Sampler::Every {
+                counter: AtomicUsize::new(0),
+                every: 10,
+            },
+            _ => {
+                return Err(
+                    "set exactly one of `every` (> 0) or `probability` (0.0..=1.0)".to_owned(),
+                );
+            }
+        };
+        let sampler = Arc::new(sampler);
         let inner_output: OutputConfig =
             serde_yaml::from_value(settings.inner).map_err(|error| format!("inner: {error}"))?;
         let inner = build_inner(&inner_output, registry)?;
 
-        let counter = AtomicUsize::new(0);
-        let sample = tracing_subscriber::filter::filter_fn(move |_meta| {
-            counter.fetch_add(1, Ordering::Relaxed) % settings.every == 0
-        });
+        let sample = tracing_subscriber::filter::filter_fn(move |_meta| sampler.allow());
         let layer = inner
             .layer
             .with_filter(filter_for(
@@ -68,7 +137,7 @@ impl LogPlugin for SamplingPlugin {
     }
 }
 
-/// The per-second rate-limit decorator (`kind: rate_limit`).
+/// The token-bucket rate-limit decorator (`kind: rate_limit`).
 pub struct RateLimitPlugin;
 
 impl LogPlugin for RateLimitPlugin {
@@ -89,24 +158,19 @@ impl LogPlugin for RateLimitPlugin {
         if settings.max_per_second == 0 {
             return Err("max_per_second must be > 0".to_owned());
         }
+        if settings.burst == Some(0) {
+            return Err("burst must be > 0".to_owned());
+        }
         let inner_output: OutputConfig =
             serde_yaml::from_value(settings.inner).map_err(|error| format!("inner: {error}"))?;
         let inner = build_inner(&inner_output, registry)?;
 
-        let limit = settings.max_per_second;
-        let state = Mutex::new((Instant::now(), 0u32));
+        let rate = f64::from(settings.max_per_second);
+        let burst = f64::from(settings.burst.unwrap_or(settings.max_per_second));
+        let bucket = Arc::new(Mutex::new(Bucket::new(burst)));
         let rate = tracing_subscriber::filter::filter_fn(move |_meta| {
-            let mut guard = state.lock().expect("rate limit lock");
-            let now = Instant::now();
-            if now.duration_since(guard.0) >= Duration::from_secs(1) {
-                *guard = (now, 0);
-            }
-            if guard.1 < limit {
-                guard.1 += 1;
-                true
-            } else {
-                false
-            }
+            let mut bucket = bucket.lock().expect("rate limit lock");
+            bucket.allow(rate, burst)
         });
         let layer = inner
             .layer
@@ -141,10 +205,6 @@ pub fn register(registry: PluginRegistry) -> PluginRegistry {
     registry.register(SamplingPlugin).register(RateLimitPlugin)
 }
 
-fn default_every() -> usize {
-    10
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,8 +221,30 @@ mod tests {
     fn sampling_settings_parse() {
         let settings: SamplingSettings =
             serde_yaml::from_str("every: 3\ninner:\n  kind: discard\n").expect("settings");
-        assert_eq!(settings.every, 3);
+        assert_eq!(settings.every, Some(3));
         let inner: OutputConfig = serde_yaml::from_value(settings.inner).expect("inner");
         assert_eq!(inner.kind, "discard");
+    }
+
+    #[test]
+    fn probability_sampler_honors_the_bounds() {
+        let never = Sampler::Probability {
+            state: AtomicU64::new(1),
+            probability: 0.0,
+        };
+        assert!(!never.allow());
+        let always = Sampler::Probability {
+            state: AtomicU64::new(1),
+            probability: 1.0,
+        };
+        assert!(always.allow());
+    }
+
+    #[test]
+    fn token_bucket_allows_the_initial_burst_then_stops() {
+        let mut bucket = Bucket::new(2.0);
+        assert!(bucket.allow(1.0, 2.0));
+        assert!(bucket.allow(1.0, 2.0));
+        assert!(!bucket.allow(1.0, 2.0));
     }
 }

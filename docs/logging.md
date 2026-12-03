@@ -118,12 +118,13 @@ logger:
       endpoint: "nats://127.0.0.1:4222"
       subject: rushwind.logs
     - kind: sampling
-      every: 10
+      probability: 0.1
       inner:
         kind: file
         dir: ./logs
     - kind: rate_limit
       max_per_second: 200
+      burst: 400
       inner:
         kind: http
         endpoint: "https://collector.example/ingest"
@@ -208,8 +209,8 @@ logging.shutdown().await;
 | `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
 | `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`；writer 用 `block_in_place`，需 multi-thread runtime |
 | `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
-| `sampling` | 包装 `inner` sink，`every: N` 只保留 1/N（第一事件保留） |
-| `rate_limit` | 包装 `inner` sink，`max_per_second` 固定窗口限流 |
+| `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；二者只能设一个 |
+| `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率） |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
 
 ## 写一个 sink 插件
