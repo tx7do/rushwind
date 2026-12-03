@@ -34,7 +34,7 @@ rushwind-logging-loki             kind: loki（Loki push，label 分组）
 rushwind-logging-otlp             kind: otlp（OTLP/HTTP JSON logs）
 rushwind-logging-journald         kind: journald（Unix 原生 journal 字段）
 rushwind-logging-redis            kind: redis（Redis Streams XADD）
-rushwind-logging-null             kind: null（丢弃，测试/压测）
+rushwind-logging-null             kind: discard（丢弃，测试/压测；`"null"` 需引号）
 ```
 
 ## 插件契约
@@ -127,7 +127,7 @@ logger:
 | `logging-otlp` | + `otlp` |
 | `logging-journald` | + `journald`（Unix） |
 | `logging-redis` | + `redis` |
-| `logging-null` | + `null` |
+| `logging-null` | + `discard`/`"null"` |
 | `logging-all` | 全部 |
 
 应用入口：
@@ -178,7 +178,7 @@ logging.shutdown().await;
 | `otlp` | OTLP/HTTP JSON `resourceLogs`；service.name/resource attributes、severity 映射、字段转 AnyValue |
 | `journald` | Unix 原生 journal 字段（PRIORITY/SYSLOG_IDENTIFIER/MESSAGE/RUSHWIND_*）；非 Unix 构建报错 |
 | `redis` | Redis Streams `XADD`，可选 `MAXLEN ~`，批量 pipeline |
-| `null` | 丢弃所有事件（测试/压测/临时关一路） |
+| `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
 
 ## 写一个 sink 插件
 

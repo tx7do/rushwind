@@ -206,7 +206,7 @@ The first two sections are the framework (orchestration + transport contracts + 
 | Location | Responsibility |
 |:---|:---|
 | `crates/rushwind-logging` | Logging contract: the one `tracing` subscriber skeleton, a `kind`-keyed plugin registry, event+span field capture, and the `Logging` lifecycle (start/shutdown) |
-| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,null}` | Logging sink plugin family: stdout/stderr, rolling files, a Postgres runtime-log table (auto-created), Fluentd forward, HTTP webhooks; assembled by bootstrap's `logging-*` features |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard}` | Logging sink plugin family: stdout/stderr, rolling files, a Postgres runtime-log table (auto-created), Fluentd forward, HTTP webhooks; assembled by bootstrap's `logging-*` features |
 | `crates/rushwind-metrics` | Metrics contract: the `Metrics` trait (counter add / histogram record / gauge set), label canonical ordering, recording never fails the caller |
 | `crates/rushwind-metrics-prometheus` | Prometheus engine: lazy registration by name + per-class cache tables, `encode()` renders the text format for the /metrics route |
 | `crates/rushwind-metrics-otel` | OTel engine: OTLP export (gRPC / HTTP binary protobuf), lazy instrument cache, gauge via an up-down counter stand-in |
