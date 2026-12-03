@@ -33,6 +33,18 @@ logging-database = ["logging", "dep:rushwind-logging-database"]
 logging-fluent = ["logging", "dep:rushwind-logging-fluent"]
 # The HTTP webhook sink (cloud-vendor collector bridge).
 logging-http = ["logging", "dep:rushwind-logging-http"]
+# The discard sink (tests/benchmarks).
+logging-null = ["logging", "dep:rushwind-logging-null"]
+# The syslog RFC 5424 sink (UDP/TCP).
+logging-syslog = ["logging", "dep:rushwind-logging-syslog"]
+# The Grafana Loki push sink.
+logging-loki = ["logging", "dep:rushwind-logging-loki"]
+# The OTLP/HTTP logs sink.
+logging-otlp = ["logging", "dep:rushwind-logging-otlp"]
+# The systemd journald sink (Unix only).
+logging-journald = ["logging", "dep:rushwind-logging-journald"]
+# The Redis Streams sink.
+logging-redis = ["logging", "dep:rushwind-logging-redis"]
 # Every built-in sink family.
 logging-all = [
     "logging",
@@ -40,6 +52,12 @@ logging-all = [
     "logging-database",
     "logging-fluent",
     "logging-http",
+    "logging-null",
+    "logging-syslog",
+    "logging-loki",
+    "logging-otlp",
+    "logging-journald",
+    "logging-redis",
 ]
 
 [dependencies]
@@ -81,6 +99,12 @@ rushwind-logging-file = { workspace = true, optional = true }
 rushwind-logging-database = { workspace = true, optional = true }
 rushwind-logging-fluent = { workspace = true, optional = true }
 rushwind-logging-http = { workspace = true, optional = true }
+rushwind-logging-null = { workspace = true, optional = true }
+rushwind-logging-syslog = { workspace = true, optional = true }
+rushwind-logging-loki = { workspace = true, optional = true }
+rushwind-logging-otlp = { workspace = true, optional = true }
+rushwind-logging-journald = { workspace = true, optional = true }
+rushwind-logging-redis = { workspace = true, optional = true }
 
 [dev-dependencies]
 rushwind-storage-memory = { workspace = true }

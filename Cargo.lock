@@ -6957,7 +6957,13 @@ dependencies = [
  "rushwind-logging-file",
  "rushwind-logging-fluent",
  "rushwind-logging-http",
+ "rushwind-logging-journald",
+ "rushwind-logging-loki",
+ "rushwind-logging-null",
+ "rushwind-logging-otlp",
+ "rushwind-logging-redis",
  "rushwind-logging-stdout",
+ "rushwind-logging-syslog",
  "rushwind-metrics",
  "rushwind-metrics-prometheus",
  "rushwind-oss",
@@ -7601,6 +7607,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-logging-journald"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-loki"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest 0.12.28",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-null"
+version = "0.0.1"
+dependencies = [
+ "rushwind-logging",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rushwind-logging-otlp"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest 0.12.28",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-redis"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "redis",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rushwind-logging-stdout"
 version = "0.0.1"
 dependencies = [
@@ -7609,6 +7673,18 @@ dependencies = [
  "serde",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rushwind-logging-syslog"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

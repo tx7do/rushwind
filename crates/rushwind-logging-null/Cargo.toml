@@ -1,0 +1,15 @@
+[package]
+name = "rushwind-logging-null"
+description = "Discard sink for RushWind logging: accepts every event and writes nothing (tests, benchmarks)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rushwind-logging = { workspace = true }
+tracing-subscriber = { workspace = true }

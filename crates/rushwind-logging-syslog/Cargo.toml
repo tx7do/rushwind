@@ -1,0 +1,19 @@
+[package]
+name = "rushwind-logging-syslog"
+description = "Syslog (RFC 5424) sink for RushWind logging: UDP or TCP, JSON message body, facility/severity mapping."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+rushwind-logging = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }

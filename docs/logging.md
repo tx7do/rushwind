@@ -29,6 +29,12 @@ rushwind-logging-file             kind: file（滚动 + max_files，非阻塞）
 rushwind-logging-database         kind: database（Postgres 运行日志表，自动建表）
 rushwind-logging-fluent           kind: fluent（TCP + MessagePack forward）
 rushwind-logging-http             kind: http（批量 JSON 数组 POST）
+rushwind-logging-syslog           kind: syslog（RFC 5424 UDP/TCP）
+rushwind-logging-loki             kind: loki（Loki push，label 分组）
+rushwind-logging-otlp             kind: otlp（OTLP/HTTP JSON logs）
+rushwind-logging-journald         kind: journald（Unix 原生 journal 字段）
+rushwind-logging-redis            kind: redis（Redis Streams XADD）
+rushwind-logging-null             kind: null（丢弃，测试/压测）
 ```
 
 ## 插件契约
@@ -87,6 +93,18 @@ logger:
         Authorization: "Bearer <token>"
       batch_size: 50
       flush_interval: 2s
+    - kind: otlp
+      endpoint: "http://127.0.0.1:4318/v1/logs"
+      service_name: my-service
+    - kind: syslog
+      endpoint: "udp://127.0.0.1:514"
+      app_name: my-service
+    - kind: loki
+      endpoint: "http://127.0.0.1:3100/loki/api/v1/push"
+      labels: { job: my-service }
+    - kind: redis
+      endpoint: "redis://127.0.0.1:6379"
+      stream: rushwind:logs
 ```
 
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
@@ -104,6 +122,12 @@ logger:
 | `logging-database` | + `database` |
 | `logging-fluent` | + `fluent` |
 | `logging-http` | + `http` |
+| `logging-syslog` | + `syslog` |
+| `logging-loki` | + `loki` |
+| `logging-otlp` | + `otlp` |
+| `logging-journald` | + `journald`（Unix） |
+| `logging-redis` | + `redis` |
+| `logging-null` | + `null` |
 | `logging-all` | 全部 |
 
 应用入口：
@@ -144,6 +168,17 @@ logging.shutdown().await;
 - `auto_create: true` 时在 `start` 执行 `CREATE TABLE IF NOT EXISTS` + `created_at`/`request_id` 索引；`auto_create: false` 时要求表已存在，否则禁用该路。
 - 列：`id BIGSERIAL`、`created_at TIMESTAMPTZ`、`level`、`target`、`message`、`fields JSONB`、`request_id`、`module_path`、`file`、`line`、`thread`。`fields` 合并事件字段与父 span 字段；`request_id` 从 `http.request_id`/`request_id` 提取。
 - 批量 INSERT `batch_size`/`flush_interval`；失败重试一次，仍失败丢弃该批。
+
+## 其余内置 sink
+
+| kind | 行为 |
+|---|---|
+| `syslog` | RFC 5424，`udp://` 或 `tcp://`；PRI/severity 按 facility+level，MSG 是结构化 JSON |
+| `loki` | Loki push API，按配置 labels + `level` 分组成 streams，line 是 JSON record |
+| `otlp` | OTLP/HTTP JSON `resourceLogs`；service.name/resource attributes、severity 映射、字段转 AnyValue |
+| `journald` | Unix 原生 journal 字段（PRIORITY/SYSLOG_IDENTIFIER/MESSAGE/RUSHWIND_*）；非 Unix 构建报错 |
+| `redis` | Redis Streams `XADD`，可选 `MAXLEN ~`，批量 pipeline |
+| `null` | 丢弃所有事件（测试/压测/临时关一路） |
 
 ## 写一个 sink 插件
 

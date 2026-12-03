@@ -35,12 +35,15 @@ async fn logging_all_installs_a_file_sink() {
 #[tokio::test]
 async fn unknown_kind_lists_registered_sinks() {
     let error = match rushwind_bootstrap::logging::init_from_optional_yaml(Some(
-        "logger:\n  outputs:\n    - kind: syslog\n",
+        "logger:\n  outputs:\n    - kind: no_such_sink\n",
     )) {
         Ok(_) => panic!("unknown kind must fail"),
         Err(error) => error,
     };
-    assert!(error.contains("unknown log sink kind `syslog`"), "{error}");
+    assert!(
+        error.contains("unknown log sink kind `no_such_sink`"),
+        "{error}"
+    );
     assert!(error.contains("database"), "{error}");
     assert!(error.contains("file"), "{error}");
 }

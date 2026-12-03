@@ -28,6 +28,18 @@ pub fn default_registry() -> PluginRegistry {
     let registry = rushwind_logging_fluent::register(registry);
     #[cfg(feature = "logging-http")]
     let registry = rushwind_logging_http::register(registry);
+    #[cfg(feature = "logging-null")]
+    let registry = rushwind_logging_null::register(registry);
+    #[cfg(feature = "logging-syslog")]
+    let registry = rushwind_logging_syslog::register(registry);
+    #[cfg(feature = "logging-loki")]
+    let registry = rushwind_logging_loki::register(registry);
+    #[cfg(feature = "logging-otlp")]
+    let registry = rushwind_logging_otlp::register(registry);
+    #[cfg(feature = "logging-journald")]
+    let registry = rushwind_logging_journald::register(registry);
+    #[cfg(feature = "logging-redis")]
+    let registry = rushwind_logging_redis::register(registry);
     registry
 }
 
