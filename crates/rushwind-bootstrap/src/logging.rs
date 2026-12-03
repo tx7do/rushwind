@@ -48,6 +48,8 @@ pub fn default_registry() -> PluginRegistry {
     let registry = rushwind_logging_archive::register(registry);
     #[cfg(feature = "logging-nats")]
     let registry = rushwind_logging_nats::register(registry);
+    #[cfg(feature = "logging-governor")]
+    let registry = rushwind_logging_governor::register(registry);
     registry
 }
 

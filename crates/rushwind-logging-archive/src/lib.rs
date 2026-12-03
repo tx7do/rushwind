@@ -29,6 +29,8 @@ struct Settings {
     compression: Compression,
     #[serde(default = "default_max_files")]
     max_files: usize,
+    #[serde(default)]
+    max_size_mb: Option<u64>,
     #[serde(default = "default_queue_capacity")]
     queue_capacity: usize,
 }
@@ -68,6 +70,9 @@ impl LogPlugin for ArchivePlugin {
         }
         if settings.max_files == 0 {
             return Err("max_files must be > 0".to_owned());
+        }
+        if settings.max_size_mb == Some(0) {
+            return Err("max_size_mb must be > 0".to_owned());
         }
         if settings.queue_capacity == 0 {
             return Err("queue_capacity must be > 0".to_owned());
@@ -172,6 +177,8 @@ struct ArchiveWriter {
     current_key: Option<String>,
     encoder: Option<Encoder>,
     current_path: Option<PathBuf>,
+    seq: u32,
+    current_size: u64,
 }
 
 impl ArchiveWriter {
@@ -181,6 +188,8 @@ impl ArchiveWriter {
             current_key: None,
             encoder: None,
             current_path: None,
+            seq: 0,
+            current_size: 0,
         }
     }
 
@@ -188,11 +197,19 @@ impl ArchiveWriter {
         let key = key_of(record.timestamp, self.settings.rotation);
         if self.current_key.as_deref() != Some(&key) {
             self.finish()?;
-            self.open(&key)?;
+            self.open(&key, 0)?;
         }
         let mut line =
             serde_json::to_vec(record).unwrap_or_else(|_| record.message.as_bytes().to_vec());
         line.push(b'\n');
+        if let Some(limit_mb) = self.settings.max_size_mb {
+            let limit = limit_mb.saturating_mul(1024 * 1024);
+            if self.current_size > 0 && self.current_size + line.len() as u64 > limit {
+                self.finish()?;
+                self.open(&key, self.seq + 1)?;
+            }
+        }
+        self.current_size += line.len() as u64;
         self.encoder
             .as_mut()
             .ok_or_else(|| "archive encoder not open".to_owned())?
@@ -200,10 +217,10 @@ impl ArchiveWriter {
             .map_err(|error| format!("write archive: {error}"))
     }
 
-    fn open(&mut self, key: &str) -> Result<(), String> {
+    fn open(&mut self, key: &str, seq: u32) -> Result<(), String> {
         std::fs::create_dir_all(&self.settings.dir)
             .map_err(|error| format!("create {}: {error}", self.settings.dir))?;
-        let path = self.path_for(key);
+        let path = self.path_for(key, seq);
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -223,6 +240,8 @@ impl ArchiveWriter {
         self.encoder = Some(encoder);
         self.current_key = Some(key.to_owned());
         self.current_path = Some(path);
+        self.seq = seq;
+        self.current_size = 0;
         self.prune();
         Ok(())
     }
@@ -235,17 +254,23 @@ impl ArchiveWriter {
         }
         self.current_key = None;
         self.current_path = None;
+        self.current_size = 0;
         Ok(())
     }
 
-    fn path_for(&self, key: &str) -> PathBuf {
+    fn path_for(&self, key: &str, seq: u32) -> PathBuf {
         let extension = match self.settings.compression {
             Compression::Gzip => "log.gz",
             Compression::Zstd => "log.zst",
             Compression::None => "log",
         };
+        let seq = if seq == 0 {
+            String::new()
+        } else {
+            format!(".{seq}")
+        };
         Path::new(&self.settings.dir).join(format!(
-            "{}.{key}.{extension}",
+            "{}.{key}{seq}.{extension}",
             self.settings.filename_prefix
         ))
     }
@@ -310,6 +335,7 @@ mod tests {
             rotation: Rotation::Daily,
             compression,
             max_files: 2,
+            max_size_mb: None,
             queue_capacity: 8,
         }
     }

@@ -21,6 +21,17 @@ pub trait LogPlugin: Send + Sync {
     /// errors fail startup; runtime failures are deferred to
     /// [`PluginHandle::start`].
     fn build(&self, output: &OutputConfig) -> Result<PluginOutput, String>;
+
+    /// Build with the registry available, for decorators that embed
+    /// another sink (sampling/rate-limit wrappers). Plain sinks use the
+    /// default implementation.
+    fn build_with_registry(
+        &self,
+        output: &OutputConfig,
+        _registry: &PluginRegistry,
+    ) -> Result<PluginOutput, String> {
+        self.build(output)
+    }
 }
 
 /// What a plugin contributes to the subscriber.

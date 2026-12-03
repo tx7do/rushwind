@@ -108,7 +108,7 @@ pub fn layers(config: &LoggingConfig, registry: &PluginRegistry) -> Result<Built
             )
         })?;
         let built = plugin
-            .build(output)
+            .build_with_registry(output, registry)
             .map_err(|error| format!("logger.outputs[{index}] ({}): {error}", output.kind))?;
         let filter = filter_for(output.level, &output.exclude_targets);
         layers.push(Box::new(built.layer.with_filter(filter)));

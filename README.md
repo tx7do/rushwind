@@ -207,7 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 位置 | 职责 |
 |:---|:---|
 | `crates/rushwind-logging` | 日志契约：唯一 `tracing` 订阅者骨架、`kind` 插件注册表、事件+span 字段捕获、`Logging` 生命周期（start/shutdown） |
-| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats}` | 日志 sink 插件族：stdout/stderr、滚动文件、Postgres 运行日志表（自动建表）、Fluentd forward、HTTP webhook；由 bootstrap `logging-*` feature 装配 |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats,governor}` | 日志 sink 插件族：stdout/stderr、滚动文件、Postgres 运行日志表（自动建表）、Fluentd forward、HTTP webhook；由 bootstrap `logging-*` feature 装配 |
 | `crates/rushwind-metrics` | 指标契约：`Metrics` trait（counter 累加 / histogram 记录 / gauge 设置），标签规范化排序，记录永不失败调用方 |
 | `crates/rushwind-metrics-prometheus` | Prometheus 引擎：按名懒注册 + 每类缓存表，`encode()` 渲染文本格式挂 /metrics 路由 |
 | `crates/rushwind-metrics-otel` | OTel 引擎：OTLP 导出（gRPC/HTTP 二进制 protobuf），仪表懒创建缓存，gauge 以 up-down counter 代位 |

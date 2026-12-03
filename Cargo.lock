@@ -6957,6 +6957,7 @@ dependencies = [
  "rushwind-logging-database",
  "rushwind-logging-file",
  "rushwind-logging-fluent",
+ "rushwind-logging-governor",
  "rushwind-logging-http",
  "rushwind-logging-journald",
  "rushwind-logging-loki",
@@ -7609,6 +7610,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-governor"
+version = "0.0.1"
+dependencies = [
+ "rushwind-logging",
+ "serde",
+ "serde_yaml",
+ "tracing-subscriber",
 ]
 
 [[package]]

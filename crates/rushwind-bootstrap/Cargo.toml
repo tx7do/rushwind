@@ -51,6 +51,8 @@ logging-memory = ["logging", "dep:rushwind-logging-memory"]
 logging-archive = ["logging", "dep:rushwind-logging-archive"]
 # The NATS core-protocol sink.
 logging-nats = ["logging", "dep:rushwind-logging-nats"]
+# The sampling / rate-limit sink decorators.
+logging-governor = ["logging", "dep:rushwind-logging-governor"]
 # Every built-in sink family.
 logging-all = [
     "logging",
@@ -67,6 +69,7 @@ logging-all = [
     "logging-memory",
     "logging-archive",
     "logging-nats",
+    "logging-governor",
 ]
 
 [dependencies]
@@ -117,6 +120,7 @@ rushwind-logging-redis = { workspace = true, optional = true }
 rushwind-logging-memory = { workspace = true, optional = true }
 rushwind-logging-archive = { workspace = true, optional = true }
 rushwind-logging-nats = { workspace = true, optional = true }
+rushwind-logging-governor = { workspace = true, optional = true }
 
 [dev-dependencies]
 rushwind-storage-memory = { workspace = true }

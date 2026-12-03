@@ -38,6 +38,7 @@ rushwind-logging-null             kind: discard（丢弃，测试/压测；`"nul
 rushwind-logging-memory           kind: memory（最近 N 条 ring buffer，供诊断端点）
 rushwind-logging-archive          kind: archive（JSONL + gzip/zstd 压缩、按天/时滚动）
 rushwind-logging-nats             kind: nats（NATS core 协议 PUB）
+rushwind-logging-governor         kind: sampling / rate_limit（包装 inner sink）
 ```
 
 ## 插件契约
@@ -115,6 +116,16 @@ logger:
     - kind: nats
       endpoint: "nats://127.0.0.1:4222"
       subject: rushwind.logs
+    - kind: sampling
+      every: 10
+      inner:
+        kind: file
+        dir: ./logs
+    - kind: rate_limit
+      max_per_second: 200
+      inner:
+        kind: http
+        endpoint: "https://collector.example/ingest"
 ```
 
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
@@ -141,6 +152,7 @@ logger:
 | `logging-memory` | + `memory`（bootstrap 重导出 `recent`/`snapshot`） |
 | `logging-archive` | + `archive` |
 | `logging-nats` | + `nats` |
+| `logging-governor` | + `sampling` / `rate_limit` 装饰器 |
 | `logging-all` | 全部 |
 
 应用入口：
@@ -194,6 +206,8 @@ logging.shutdown().await;
 | `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
 | `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`；writer 用 `block_in_place`，需 multi-thread runtime |
 | `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
+| `sampling` | 包装 `inner` sink，`every: N` 只保留 1/N（第一事件保留） |
+| `rate_limit` | 包装 `inner` sink，`max_per_second` 固定窗口限流 |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
 
 ## 写一个 sink 插件

@@ -206,7 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 位置 | 責務 |
 |:---|:---|
 | `crates/rushwind-logging` | ログ契約：唯一の `tracing` サブスクライバ骨格、`kind` キーのプラグインレジストリ、イベント+span フィールド捕捉、`Logging` ライフサイクル（start/shutdown） |
-| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats}` | ログ sink プラグイン群：stdout/stderr、ローテーションするファイル、Postgres 実行ログ表（自動作成）、Fluentd forward、HTTP webhook。bootstrap の `logging-*` feature で組み立てる |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats,governor}` | ログ sink プラグイン群：stdout/stderr、ローテーションするファイル、Postgres 実行ログ表（自動作成）、Fluentd forward、HTTP webhook。bootstrap の `logging-*` feature で組み立てる |
 | `crates/rushwind-metrics` | メトリクス契約：`Metrics` trait（counter 加算 / histogram 記録 / gauge 設定）、ラベルの正規順序、記録が呼び出し側を失敗させることはない |
 | `crates/rushwind-metrics-prometheus` | Prometheus エンジン：名前ごとの遅延登録 + クラス別キャッシュ表、`encode()` がテキスト形式を描画して /metrics ルートに掲げる |
 | `crates/rushwind-metrics-otel` | OTel エンジン：OTLP エクスポート（gRPC／HTTP バイナリ protobuf）、計器の遅延生成キャッシュ、gauge は up-down counter で代位 |
