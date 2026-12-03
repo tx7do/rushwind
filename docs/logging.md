@@ -132,7 +132,7 @@ logger:
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
 - 缺省 `logger.yaml` 由应用传入 `None`；存在但损坏 = 启动失败。
 - `RUST_LOG` 语义不变：未设=`info`，空串=全关，非法=回退 `info`；每路 `level` 只能收紧。
-- `redact_fields`（每路可选）在 record sinks（db/fluent/http/syslog/loki/otlp/journald/redis/memory/archive/nats）收到记录前，把同名字段值替换为 `[REDACTED]`；**stdout/file 的 fmt 输出不经过 RecordLayer，不适用**（用 collector 脱敏）。只匹配顶层字段名，不递归；message 不脱敏。
+- `redact_fields`（每路可选）把同名字段值替换为 `[REDACTED]`：record sinks 在入队前脱敏；text 格式的 stdout/file 用自定义 `FormatFields` 脱敏；**JSON 格式的 stdout/file 明确拒绝该选项**。只匹配顶层字段名，不递归；message 不脱敏。
 
 ## 装配（bootstrap features）
 

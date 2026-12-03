@@ -43,9 +43,9 @@ pub struct OutputConfig {
     pub level: LevelFilter,
     /// Event targets this output must never receive (prefix match).
     pub exclude_targets: Vec<String>,
-    /// Event field names whose values are masked before record sinks see
-    /// them (`[REDACTED]`). Format-only sinks (stdout/file) do not apply
-    /// this; use a collector for those.
+    /// Event field names whose values are masked (`[REDACTED]`). Record
+    /// sinks redact before enqueueing; text stdout/file redact through a
+    /// custom field formatter. JSON stdout/file reject this option.
     pub redact_fields: Vec<String>,
     /// The plugin's own settings, as the YAML mapping that declared the
     /// output (common fields included; plugins ignore the keys they do
