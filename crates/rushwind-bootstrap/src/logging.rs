@@ -56,6 +56,8 @@ pub fn default_registry() -> PluginRegistry {
     let registry = rushwind_logging_amqp::register(registry);
     #[cfg(feature = "logging-pulsar")]
     let registry = rushwind_logging_pulsar::register(registry);
+    #[cfg(feature = "logging-eventlog")]
+    let registry = rushwind_logging_eventlog::register(registry);
     #[cfg(feature = "logging-governor")]
     let registry = rushwind_logging_governor::register(registry);
     registry

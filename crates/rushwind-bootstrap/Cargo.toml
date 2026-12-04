@@ -54,6 +54,7 @@ logging-nats = ["logging", "dep:rushwind-logging-nats"]
 logging-kafka = ["logging", "dep:rushwind-logging-kafka"]
 logging-amqp = ["logging", "dep:rushwind-logging-amqp"]
 logging-pulsar = ["logging", "dep:rushwind-logging-pulsar"]
+logging-eventlog = ["logging", "dep:rushwind-logging-eventlog"]
 # The sampling / rate-limit sink decorators.
 logging-governor = ["logging", "dep:rushwind-logging-governor"]
 # Every built-in sink family.
@@ -126,6 +127,7 @@ rushwind-logging-nats = { workspace = true, optional = true }
 rushwind-logging-kafka = { workspace = true, optional = true }
 rushwind-logging-amqp = { workspace = true, optional = true }
 rushwind-logging-pulsar = { workspace = true, optional = true }
+rushwind-logging-eventlog = { workspace = true, optional = true }
 rushwind-logging-governor = { workspace = true, optional = true }
 
 [dev-dependencies]

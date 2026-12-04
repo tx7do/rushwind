@@ -41,6 +41,7 @@ rushwind-logging-nats             kind: nats（NATS core 协议 PUB）
 rushwind-logging-kafka            kind: kafka（经 rushwind-broker-kafka 引擎；request_id 作分区键）
 rushwind-logging-amqp             kind: amqp（RabbitMQ amq.topic，经 rushwind-broker-rabbitmq 引擎）
 rushwind-logging-pulsar           kind: pulsar（经 rushwind-broker-pulsar 引擎；request_id 作分区键）
+rushwind-logging-eventlog         kind: eventlog（Windows Event Log，classic ReportEvent；仅 Windows）
 rushwind-logging-governor         kind: sampling / rate_limit（包装 inner sink）
 ```
 
@@ -138,6 +139,10 @@ logger:
     - kind: pulsar
       endpoint: "pulsar://127.0.0.1:6650"
       topic: persistent://public/default/rushwind-logs
+    - kind: eventlog            # 仅 Windows
+      level: warn
+      source: rushwind
+      register: false           # true 时尝试一次性注册源（需管理员）
     - kind: sampling
       probability: 0.1
       rules:
@@ -184,6 +189,7 @@ logger:
 | `logging-kafka` | + `kafka` |
 | `logging-amqp` | + `amqp` |
 | `logging-pulsar` | + `pulsar` |
+| `logging-eventlog` | + `eventlog`（Windows） |
 | `logging-governor` | + `sampling` / `rate_limit` 装饰器 |
 | `logging-all` | 全部 |
 
@@ -242,6 +248,7 @@ logging.shutdown().await;
 | `kafka` | 复用 `rushwind-broker-kafka` 引擎：bootstrap 列表 `endpoint`，每条记录一个 JSON 消息；`request_id` 作 Kafka 分区键（同请求同分区有序）；publish 失败重试一次（重试前重连）仍失败丢弃 + 限频 stderr |
 | `amqp` | 复用 `rushwind-broker-rabbitmq` 引擎：JSON 记录发到 `amq.topic` 交换机，`topic` 是 routing key；断线由引擎后台重拨，重试一次后丢弃 + 限频 stderr |
 | `pulsar` | 复用 `rushwind-broker-pulsar` 引擎：JSON 记录发到 `topic`（`persistent://tenant/namespace/name`）；`request_id` 作分区键；失败重试一次（重试前重连）仍失败丢弃 + 限频 stderr |
+| `eventlog` | Windows Event Log（Application 日志）classic `RegisterEventSource`/`ReportEvent`，经安全封装 `eventlog` crate；每条记录一行 `target: message {fields}`（超 31.8K 截断）；level 映射 Error/Warn/Informational；`register: true` 时 start 尝试注册源（需管理员，失败仅告警）。未注册源的显示面：事件在日志里、ProviderName 正确，但查看器无法渲染消息文本（系统限制）。非 Windows 构建明确报错 |
 | `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；`every`/`probability` 只能设一个。`rules` 按 target 前缀给专属策略（最长前缀优先），未命中用顶层策略；顶层策略与 `rules` 都缺时默认 `every: 10`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率）；`rules` 按 target 前缀给专属桶（最长前缀优先），未命中用顶层策略；顶层与 `rules` 至少要有一处 `max_per_second`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |

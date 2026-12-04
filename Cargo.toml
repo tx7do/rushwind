@@ -79,6 +79,7 @@ rushwind-logging-kafka = { path = "crates/rushwind-logging-kafka", version = "0.
 rushwind-logging-amqp = { path = "crates/rushwind-logging-amqp", version = "0.0.1" }
 rushwind-logging-pulsar = { path = "crates/rushwind-logging-pulsar", version = "0.0.1" }
 rushwind-logging-governor = { path = "crates/rushwind-logging-governor", version = "0.0.1" }
+rushwind-logging-eventlog = { path = "crates/rushwind-logging-eventlog", version = "0.0.1" }
 rushwind-ai = { path = "crates/rushwind-ai", version = "0.0.1" }
 rushwind-health = { path = "crates/rushwind-health", version = "0.0.1" }
 rushwind-ratelimit = { path = "crates/rushwind-ratelimit", version = "0.0.1" }
