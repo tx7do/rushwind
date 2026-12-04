@@ -46,6 +46,15 @@ use tokio::sync::mpsc;
 /// stops its thread within one interval.
 const STOP_POLL: Duration = Duration::from_millis(200);
 
+/// How long the pump waits for the write behind an event to settle
+/// before it re-reads. inotify reports the truncate of a
+/// `std::fs::write` separately from the bytes that follow it, so an
+/// immediate re-read sees the empty intermediate state and would push
+/// `[]` for a file that is about to hold the new content. The window
+/// is far below any human-noticeable latency and still leaves the
+/// no-burst case prompt.
+const SETTLE: Duration = Duration::from_millis(50);
+
 /// The file configuration source.
 pub struct FileSource {
     default_path: PathBuf,
@@ -173,6 +182,25 @@ impl Source for FileSource {
                             // one value for it — the change-notification
                             // semantics, not event replay.
                             let mut fatal = false;
+                            loop {
+                                match notify_rx.try_recv() {
+                                    Ok(Ok(_)) => {}
+                                    Ok(Err(_)) => fatal = true,
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                        fatal = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            // The truncate and the write that follows
+                            // it are separate events on inotify; give
+                            // the write the settle window before the
+                            // re-read, so the truncate's empty state
+                            // does not surface as a delivery of its
+                            // own. Anything arriving meanwhile joins
+                            // the same coalesced burst.
+                            std::thread::sleep(SETTLE);
                             loop {
                                 match notify_rx.try_recv() {
                                     Ok(Ok(_)) => {}
