@@ -6953,6 +6953,7 @@ dependencies = [
  "rushwind-http",
  "rushwind-lock",
  "rushwind-logging",
+ "rushwind-logging-amqp",
  "rushwind-logging-archive",
  "rushwind-logging-database",
  "rushwind-logging-file",
@@ -6960,11 +6961,13 @@ dependencies = [
  "rushwind-logging-governor",
  "rushwind-logging-http",
  "rushwind-logging-journald",
+ "rushwind-logging-kafka",
  "rushwind-logging-loki",
  "rushwind-logging-memory",
  "rushwind-logging-nats",
  "rushwind-logging-null",
  "rushwind-logging-otlp",
+ "rushwind-logging-pulsar",
  "rushwind-logging-redis",
  "rushwind-logging-stdout",
  "rushwind-logging-syslog",
@@ -7561,6 +7564,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-logging-amqp"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-broker",
+ "rushwind-broker-rabbitmq",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rushwind-logging-archive"
 version = "0.0.1"
 dependencies = [
@@ -7653,6 +7670,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-logging-kafka"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-broker",
+ "rushwind-broker-kafka",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rushwind-logging-loki"
 version = "0.0.1"
 dependencies = [
@@ -7700,6 +7731,20 @@ dependencies = [
  "async-trait",
  "chrono",
  "reqwest 0.12.28",
+ "rushwind-logging",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rushwind-logging-pulsar"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rushwind-broker",
+ "rushwind-broker-pulsar",
  "rushwind-logging",
  "serde",
  "serde_json",

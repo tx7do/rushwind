@@ -50,6 +50,12 @@ pub fn default_registry() -> PluginRegistry {
     let registry = rushwind_logging_archive::register(registry);
     #[cfg(feature = "logging-nats")]
     let registry = rushwind_logging_nats::register(registry);
+    #[cfg(feature = "logging-kafka")]
+    let registry = rushwind_logging_kafka::register(registry);
+    #[cfg(feature = "logging-amqp")]
+    let registry = rushwind_logging_amqp::register(registry);
+    #[cfg(feature = "logging-pulsar")]
+    let registry = rushwind_logging_pulsar::register(registry);
     #[cfg(feature = "logging-governor")]
     let registry = rushwind_logging_governor::register(registry);
     registry

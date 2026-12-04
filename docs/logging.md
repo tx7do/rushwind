@@ -38,6 +38,9 @@ rushwind-logging-null             kind: discard（丢弃，测试/压测；`"nul
 rushwind-logging-memory           kind: memory（最近 N 条 ring buffer，供诊断端点）
 rushwind-logging-archive          kind: archive（JSONL + gzip/zstd 压缩、按天/时滚动）
 rushwind-logging-nats             kind: nats（NATS core 协议 PUB）
+rushwind-logging-kafka            kind: kafka（经 rushwind-broker-kafka 引擎；request_id 作分区键）
+rushwind-logging-amqp             kind: amqp（RabbitMQ amq.topic，经 rushwind-broker-rabbitmq 引擎）
+rushwind-logging-pulsar           kind: pulsar（经 rushwind-broker-pulsar 引擎；request_id 作分区键）
 rushwind-logging-governor         kind: sampling / rate_limit（包装 inner sink）
 ```
 
@@ -125,6 +128,16 @@ logger:
     - kind: nats
       endpoint: "nats://127.0.0.1:4222"
       subject: rushwind.logs
+    - kind: kafka
+      endpoint: "broker1:9092,broker2:9092"
+      topic: rushwind.logs
+      timeout: 5s
+    - kind: amqp
+      endpoint: "amqp://guest:guest@127.0.0.1:5672"
+      topic: rushwind.logs       # amq.topic 的 routing key
+    - kind: pulsar
+      endpoint: "pulsar://127.0.0.1:6650"
+      topic: persistent://public/default/rushwind-logs
     - kind: sampling
       probability: 0.1
       rules:
@@ -168,6 +181,9 @@ logger:
 | `logging-memory` | + `memory`（bootstrap 重导出 `recent`/`snapshot`） |
 | `logging-archive` | + `archive` |
 | `logging-nats` | + `nats` |
+| `logging-kafka` | + `kafka` |
+| `logging-amqp` | + `amqp` |
+| `logging-pulsar` | + `pulsar` |
 | `logging-governor` | + `sampling` / `rate_limit` 装饰器 |
 | `logging-all` | 全部 |
 
@@ -223,6 +239,9 @@ logging.shutdown().await;
 | `memory` | 进程内最近 N 条 ring buffer；bootstrap `logging-memory` 重导出 `recent`/`snapshot` |
 | `archive` | JSONL 归档：gzip/zstd/plain、按天/时滚动、`max_files`、`max_size_mb` 按大小切分；可选 `upload` 把完成文件上传 S3/MinIO（SigV4 PutObject）；writer 用 `block_in_place`，需 multi-thread runtime |
 | `nats` | NATS core 协议 `CONNECT`+`PUB`，JSON payload；无 TLS（本轮边界） |
+| `kafka` | 复用 `rushwind-broker-kafka` 引擎：bootstrap 列表 `endpoint`，每条记录一个 JSON 消息；`request_id` 作 Kafka 分区键（同请求同分区有序）；publish 失败重试一次（重试前重连）仍失败丢弃 + 限频 stderr |
+| `amqp` | 复用 `rushwind-broker-rabbitmq` 引擎：JSON 记录发到 `amq.topic` 交换机，`topic` 是 routing key；断线由引擎后台重拨，重试一次后丢弃 + 限频 stderr |
+| `pulsar` | 复用 `rushwind-broker-pulsar` 引擎：JSON 记录发到 `topic`（`persistent://tenant/namespace/name`）；`request_id` 作分区键；失败重试一次（重试前重连）仍失败丢弃 + 限频 stderr |
 | `sampling` | 包装 `inner` sink：`every: N` 保留 1/N（第一事件保留）或 `probability: 0.0..=1.0` 概率采样；`every`/`probability` 只能设一个。`rules` 按 target 前缀给专属策略（最长前缀优先），未命中用顶层策略；顶层策略与 `rules` 都缺时默认 `every: 10`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `rate_limit` | 包装 `inner` sink：token bucket，`max_per_second` 补充速率，`burst` 桶容量（默认等于速率）；`rules` 按 target 前缀给专属桶（最长前缀优先），未命中用顶层策略；顶层与 `rules` 至少要有一处 `max_per_second`。`targets`（可选）只治理匹配前缀，其余透传 |
 | `discard` / `"null"` | 丢弃所有事件（测试/压测/临时关一路；`null` 在 YAML 里必须加引号） |
