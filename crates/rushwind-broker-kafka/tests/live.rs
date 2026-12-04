@@ -6,6 +6,7 @@
 //!     --test live -- --ignored --nocapture
 //! ```
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -59,6 +60,30 @@ async fn publish_subscribe_round_trip_keys_and_payloads() {
     ));
     broker.connect().await.expect("connect");
 
+    // Log pipelines pre-create their topics; the engine does not
+    // implicitly create one on subscribe.
+    let brokers: Vec<samsa::prelude::BrokerAddress> = addrs
+        .split(',')
+        .map(|addr| {
+            let (host, port) = addr.rsplit_once(':').expect("host:port");
+            samsa::prelude::BrokerAddress {
+                host: host.to_owned(),
+                port: port.parse().expect("port"),
+            }
+        })
+        .collect();
+    let conn = samsa::prelude::TcpConnection::new_(brokers)
+        .await
+        .expect("conn");
+    samsa::prelude::create_topics(
+        conn,
+        1,
+        "rushwind-live",
+        HashMap::from([(topic.as_str(), 1i32)]),
+    )
+    .await
+    .expect("create topic");
+
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut subscriber = broker
         .subscribe(&topic, collector(Arc::clone(&received)))
@@ -85,4 +110,52 @@ async fn publish_subscribe_round_trip_keys_and_payloads() {
 
     subscriber.unsubscribe().await.expect("unsubscribe");
     broker.disconnect().await.expect("disconnect");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "diagnostic probe (LIVE_KAFKA)"]
+async fn connect_stages_probe() {
+    let Ok(addrs) = std::env::var("LIVE_KAFKA") else {
+        return;
+    };
+    let started = Instant::now();
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", 19092))
+        .await
+        .expect("raw tokio connect");
+    println!("raw tokio connect: {:?}", started.elapsed());
+    drop(stream);
+
+    let brokers: Vec<samsa::prelude::BrokerAddress> = addrs
+        .split(',')
+        .map(|addr| {
+            let (host, port) = addr.rsplit_once(':').expect("host:port");
+            samsa::prelude::BrokerAddress {
+                host: host.to_owned(),
+                port: port.parse().expect("port"),
+            }
+        })
+        .collect();
+    let started = Instant::now();
+    let conn = samsa::prelude::TcpConnection::new_(brokers.clone())
+        .await
+        .expect("samsa conn");
+    println!("samsa TcpConnection::new_: {:?}", started.elapsed());
+    drop(conn);
+
+    let started = Instant::now();
+    let metadata = samsa::prelude::ClusterMetadata::<samsa::prelude::TcpConnection>::new(
+        brokers,
+        1,
+        "probe".to_owned(),
+        vec![],
+    )
+    .await
+    .expect("cluster metadata");
+    println!("ClusterMetadata::new: {:?}", started.elapsed());
+    let partitions: usize = metadata.topics.iter().map(|t| t.partitions.len()).sum();
+    println!(
+        "brokers seen: {}, partition count: {}",
+        metadata.brokers.len(),
+        partitions
+    );
 }

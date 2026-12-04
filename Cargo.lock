@@ -7570,6 +7570,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "chrono",
+ "rushwind-logging-file",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -593,29 +593,62 @@ mod tests {
     /// the round-trip proof that the stored bytes are the sent bytes.
     async fn get_object(uploader: &Uploader, name: &str) -> Result<Vec<u8>, String> {
         let object = uploader.object_path(name);
+        signed_request(uploader, "GET", &object, None, Duration::from_secs(10)).await
+    }
+
+    /// Creates the bucket when missing (S3 CreateBucket is a signed
+    /// PUT on the bucket path); 409 BucketAlreadyOwnedByYou is fine.
+    async fn create_bucket(uploader: &Uploader) -> Result<(), String> {
+        match signed_request(
+            uploader,
+            "PUT",
+            &format!("/{}", encode_path(&uploader.bucket, false)),
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.contains("409") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn signed_request(
+        uploader: &Uploader,
+        method: &str,
+        object: &str,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
         let now = Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let payload_hash = hex_sha256(b"");
-        let authorization = uploader.authorization("GET", &object, &amz_date, &payload_hash, now);
+        let payload_hash = hex_sha256(body.as_deref().unwrap_or(b""));
+        let authorization = uploader.authorization(method, object, &amz_date, &payload_hash, now);
         let url = format!("{}://{}{}", uploader.scheme, uploader.authority, object);
-        let response = uploader
+        let mut request = uploader
             .client
-            .get(url)
+            .request(method.parse().expect("known method"), url)
             .header("x-amz-content-sha256", payload_hash)
             .header("x-amz-date", &amz_date)
-            .header(AUTHORIZATION, authorization)
-            .send()
+            .header(AUTHORIZATION, authorization);
+        request = match body {
+            Some(bytes) => request.body(bytes),
+            None => request,
+        };
+        let response = tokio::time::timeout(timeout, request.send())
             .await
-            .map_err(|error| format!("GET {object}: {error}"))?;
+            .map_err(|_| "timed out".to_owned())?
+            .map_err(|error| format!("{method} {object}: {error}"))?;
         let status = response.status();
         if status.is_success() {
             response
                 .bytes()
                 .await
                 .map(|bytes| bytes.to_vec())
-                .map_err(|error| format!("GET {object} body: {error}"))
+                .map_err(|error| format!("{method} {object} body: {error}"))
         } else {
-            Err(format!("GET {object}: status {status}"))
+            Err(format!("{method} {object}: status {status}"))
         }
     }
 
@@ -626,6 +659,7 @@ mod tests {
             return;
         };
         let uploader = Uploader::new(&settings).expect("uploader");
+        create_bucket(&uploader).await.expect("create bucket");
 
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("admin.live-round-trip.log.gz");
