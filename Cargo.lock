@@ -4725,7 +4725,7 @@ dependencies = [
  "serde_bytes",
  "serde_with",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "socket2 0.6.5",
  "stringprep",
  "strsim 0.11.1",
@@ -5546,7 +5546,7 @@ dependencies = [
  "digest 0.11.3",
  "hmac 0.13.0",
  "password-hash",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -6851,7 +6851,7 @@ dependencies = [
  "hmac 0.13.0",
  "rushwind-authn",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -7017,7 +7017,7 @@ dependencies = [
  "rushwind-transport",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tokio",
 ]
 
@@ -7167,7 +7167,7 @@ dependencies = [
  "rushwind-transport",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tokio",
 ]
 
@@ -7572,7 +7572,7 @@ dependencies = [
  "rushwind-logging",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "zstd",
@@ -7850,7 +7850,7 @@ dependencies = [
  "pbkdf2 0.13.0",
  "rushwind-password",
  "rushwind-testkit",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -8814,7 +8814,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "url",
  "zeroize",
 ]
@@ -9000,7 +9000,7 @@ dependencies = [
  "password-hash",
  "pbkdf2 0.13.0",
  "salsa20 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -9505,9 +9505,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -9733,7 +9733,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "smallvec",
  "thiserror 2.0.21",
  "time",
@@ -9773,7 +9773,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "sqlx-core",
  "sqlx-mysql",
  "sqlx-postgres",
@@ -9805,7 +9805,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "sqlx-core",
  "thiserror 2.0.21",
  "time",
@@ -9841,7 +9841,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -11207,9 +11207,9 @@ dependencies = [
 
 [[package]]
 name = "wasmi"
-version = "2.0.3"
+version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36dcb6cbd722c1575daf8c3063dd7ba1883fcd35b51fcbd377ae4f3371ac4dba"
+checksum = "406e07c65b4c51dfeea29dda06f71ea75e1ae25b94bace2796c49ccfac6e09fe"
 dependencies = [
  "spin",
  "wasmi_collections",
@@ -11221,27 +11221,27 @@ dependencies = [
 
 [[package]]
 name = "wasmi_collections"
-version = "2.0.3"
+version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b62dc4c1a17f3294aa2b23ac39979e3b38f3ee6afe5673eea76b76902d11103b"
+checksum = "11dbb1e7017984d2592ffd5f9b2f9bf8ed7b7b23ec156d3642600d69bd5e92c2"
 dependencies = [
  "string-interner",
 ]
 
 [[package]]
 name = "wasmi_core"
-version = "2.0.3"
+version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c19f6f7fcf32b9e12cebc8fec606fefac71af3d386bae1472e35d620b5471754"
+checksum = "dff91fd40890cd8320b85e33c8fcb0568da7c50faef718d193aa4415c68e4e91"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "wasmi_ir"
-version = "2.0.3"
+version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14f9c115dfd2397700880a64d14161db3a4da0a11059fac39c6a7935eb8f6b36"
+checksum = "98aba37942d3cdf12c2abfa986dd4f7f7c47bec56c6d2e550cff86b5c27e0d5a"
 dependencies = [
  "wasmi_core",
 ]
@@ -11626,7 +11626,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "socket2 0.6.5",
  "thiserror 2.0.21",
  "time",
