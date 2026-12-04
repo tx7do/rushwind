@@ -152,7 +152,6 @@ use rushwind_http::{
     with_authn, with_authorization, with_authorization_claim, with_authorization_for, HttpEdge,
 };
 use rushwind_lock::LockManager;
-use rushwind_metrics::Metrics;
 use rushwind_oss::ObjectStorage;
 use rushwind_ratelimit::Limiter;
 use rushwind_registry::{Discovery, Registrar, Registration, RegistrationHandle};
@@ -185,6 +184,7 @@ pub use config::{
     AppConfig, AuthzRef, BootstrapConfig, EngineConfig, PanicReportingConfig, RegistryConfig,
     RoutePackRef, ScriptConfig, ServerConfig, StorageConfig, StorageEndpointConfig, ViewerPolicy,
 };
+pub use rushwind_metrics::Metrics;
 use wire::*;
 pub use wire::{BindWire, DurationWire};
 

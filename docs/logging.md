@@ -73,6 +73,7 @@ pub trait PluginHandle: Send {
 
 ```yaml
 logger:
+  reload_interval: 5s   # 每路 level/exclude_targets 热更新轮询间隔；0s 关闭
   outputs:
     - kind: stdout
       level: info
@@ -162,6 +163,7 @@ logger:
 - `logger` 缺节 / `outputs` 为空 → 归一为 `stdout`（要求 stdout 插件已注册）。
 - 缺省 `logger.yaml` 由应用传入 `None`；存在但损坏 = 启动失败。
 - `RUST_LOG` 语义不变：未设=`info`，空串=全关，非法=回退 `info`；每路 `level` 只能收紧。
+- **热更新**：文件入口（`init_from_file`）按 `reload_interval`（默认 5s，`0s` 关闭）轮询文件 mtime；每路 `level`/`exclude_targets` 改文件即生效（成功打一行 `rushwind.logging` INFO）。**输出拓扑**（增删路/换 `kind`）仍需重启；`RUST_LOG` 与 sink 设置仍是启动时读一次。
 - `redact_fields`（每路可选）把同名字段值替换为 `[REDACTED]`：record sinks 在入队前脱敏；stdout/file 的 text 格式用自定义 `FormatFields`，JSON 格式用 `RedactingJson` 事件格式化器（同时脱敏 `span`/`spans` 里的字段）。只匹配顶层字段名，不递归；message 不脱敏。
 - `label`（每路可选）是诊断与 `sink_stats()` 里的输出名；缺省等于 `kind`，同一 kind 多路时建议显式区分。
 - 插件设置**拒绝未知键**（公共键 `kind`/`label`/`level`/`exclude_targets`/`redact_fields` 先剥离）：拼错字段名是启动错误，而不是静默忽略。
@@ -223,6 +225,7 @@ logging.shutdown().await;
 | 队列满 | 丢弃；每路首次丢弃 stderr 一行 |
 | 网络/DB 失败 | 重连/重试一次后丢弃；stderr 限频 60s；不回到 tracing（防递归） |
 | `shutdown` | 逐插件 drain/停 writer（每路 ≤2s），再 drop 非阻塞 guard（stdout/stderr/file 冲刷） |
+| 热更新 | 文件入口按 `reload_interval` 轮询 mtime；解析失败/拓扑变化 → stderr 一行跳过并继续，不影响现有输出 |
 
 ## database 插件
 

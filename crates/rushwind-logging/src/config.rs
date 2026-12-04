@@ -23,12 +23,22 @@ pub struct LoggingConfig {
     /// The output list, in the order the layers are installed.
     #[serde(default)]
     pub outputs: Vec<OutputConfig>,
+    /// How often the config file is re-polled for per-output level and
+    /// exclusion changes (file entry points only). `0s` disables the
+    /// watcher; output topology changes still need a restart.
+    #[serde(default = "default_reload_interval", deserialize_with = "de_duration")]
+    pub reload_interval: std::time::Duration,
+}
+
+fn default_reload_interval() -> std::time::Duration {
+    std::time::Duration::from_secs(5)
 }
 
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             outputs: vec![OutputConfig::stdout()],
+            reload_interval: default_reload_interval(),
         }
     }
 }
@@ -219,7 +229,8 @@ pub enum Format {
     Json,
 }
 
-/// Parses `500ms`, `1s`, `2m`, `1h` or a bare seconds count.
+/// Parses `500ms`, `1s`, `2m`, `1h` or a bare seconds count. Zero is a
+/// valid result — fields that cannot mean zero validate on their own.
 pub fn parse_duration(text: &str) -> Result<std::time::Duration, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -248,9 +259,6 @@ pub fn parse_duration(text: &str) -> Result<std::time::Duration, String> {
             .and_then(|seconds| seconds.checked_mul(1_000))
             .ok_or_else(|| format!("duration `{text}` overflows"))?
     };
-    if millis == 0 {
-        return Err(format!("duration `{text}` must be > 0"));
-    }
     Ok(std::time::Duration::from_millis(millis))
 }
 
@@ -356,7 +364,7 @@ logger:
             parse_duration("2m").unwrap(),
             std::time::Duration::from_secs(120)
         );
-        assert!(parse_duration("0").is_err());
+        assert_eq!(parse_duration("0").unwrap(), std::time::Duration::ZERO);
     }
 
     #[derive(Deserialize)]

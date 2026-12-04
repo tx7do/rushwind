@@ -439,4 +439,67 @@ mod tests {
     fn register_exposes_the_database_kind() {
         assert_eq!(register(PluginRegistry::new()).kinds(), vec!["database"]);
     }
+
+    // ---- live suite (needs a real Postgres; run with `-- --ignored`) ----
+    //
+    // LIVE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:15432/postgres
+
+    #[tokio::test]
+    #[ignore = "needs a live Postgres (LIVE_DATABASE_URL)"]
+    async fn live_schema_insert_and_retention_round_trip() {
+        use chrono::{Duration as ChronoDuration, Utc};
+        use sea_orm::Database;
+
+        let Ok(dsn) = std::env::var("LIVE_DATABASE_URL") else {
+            return;
+        };
+        let database = Database::connect(&dsn).await.expect("connect");
+        let table = "runtime_logs_live";
+
+        database
+            .execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+            .await
+            .expect("drop");
+        create_schema(&database, table).await.expect("create");
+
+        // Fresh inserts through the sink's own statement builder.
+        let batch = vec![record(), record()];
+        let statement = build_insert(table, &batch);
+        database.execute_raw(statement).await.expect("insert");
+        // One aged row the retention pass must remove.
+        let cutoff = (Utc::now() - ChronoDuration::days(40)).format("%Y-%m-%d %H:%M:%S%z");
+        database
+            .execute_unprepared(&format!(
+                "INSERT INTO {table} (created_at, level, target, message, fields)                  VALUES ('{cutoff}', 'WARN', 'rushwind.live', 'stale', '{{}}')"
+            ))
+            .await
+            .expect("insert stale");
+
+        let count = |database: &DatabaseConnection, table: &str| {
+            let database = database.clone();
+            let table = table.to_owned();
+            async move {
+                let statement = Statement::from_string(
+                    DatabaseBackend::Postgres,
+                    format!("SELECT count(*) AS n FROM {table}"),
+                );
+                let row = database.query_one_raw(statement).await.expect("count");
+                row.map(|row| row.try_get::<i64>("", "n").expect("n"))
+                    .unwrap_or(0)
+            }
+        };
+        assert_eq!(count(&database, table).await, 3, "fresh inserts + stale");
+
+        expire(&database, table, 30).await;
+        assert_eq!(
+            count(&database, table).await,
+            2,
+            "retention removes only the stale row"
+        );
+
+        database
+            .execute_unprepared(&format!("DROP TABLE {table}"))
+            .await
+            .expect("cleanup");
+    }
 }

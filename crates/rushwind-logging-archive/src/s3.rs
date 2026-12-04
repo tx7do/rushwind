@@ -225,7 +225,7 @@ impl Uploader {
         let now = Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let payload_hash = hex_sha256(bytes);
-        let authorization = self.authorization(object, &amz_date, &payload_hash, now);
+        let authorization = self.authorization("PUT", object, &amz_date, &payload_hash, now);
         let url = format!("{}://{}{}", self.scheme, self.authority, object);
         let mut request = self
             .client
@@ -258,6 +258,7 @@ impl Uploader {
 
     fn authorization(
         &self,
+        method: &str,
         object: &str,
         amz_date: &str,
         payload_hash: &str,
@@ -282,7 +283,7 @@ impl Uploader {
             .collect::<Vec<_>>()
             .join(";");
         let canonical_request =
-            format!("PUT\n{object}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+            format!("{method}\n{object}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
         let scope = format!("{date}/{}/s3/aws4_request", self.region);
         let string_to_sign = format!(
             "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
@@ -561,5 +562,81 @@ mod tests {
             lower.contains("content-type: application/gzip"),
             "{request}"
         );
+    }
+
+    // ---- live suite (needs a real S3/MinIO; run with `-- --ignored`) ----
+    //
+    // LIVE_MINIO=http://127.0.0.1:19000 LIVE_MINIO_BUCKET=rushwind-live
+    // (credentials default to minioadmin/minioadmin)
+
+    fn live_settings() -> Option<UploadSettings> {
+        let endpoint = std::env::var("LIVE_MINIO").ok()?;
+        Some(UploadSettings {
+            endpoint,
+            bucket: std::env::var("LIVE_MINIO_BUCKET").unwrap_or_else(|_| "rushwind-live".into()),
+            region: Some("us-east-1".to_owned()),
+            prefix: "live".to_owned(),
+            access_key: Some("minioadmin".to_owned()),
+            secret_key: Some("minioadmin".to_owned()),
+            session_token: None,
+            path_style: true,
+            backfill: true,
+            retry_interval: Duration::from_secs(300),
+            delete_after_upload: false,
+            server_side_encryption: None,
+            sse_kms_key_id: None,
+            timeout: Duration::from_secs(10),
+        })
+    }
+
+    /// A signed GET over the same credential machinery the sink uses —
+    /// the round-trip proof that the stored bytes are the sent bytes.
+    async fn get_object(uploader: &Uploader, name: &str) -> Result<Vec<u8>, String> {
+        let object = uploader.object_path(name);
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let payload_hash = hex_sha256(b"");
+        let authorization = uploader.authorization("GET", &object, &amz_date, &payload_hash, now);
+        let url = format!("{}://{}{}", uploader.scheme, uploader.authority, object);
+        let response = uploader
+            .client
+            .get(url)
+            .header("x-amz-content-sha256", payload_hash)
+            .header("x-amz-date", &amz_date)
+            .header(AUTHORIZATION, authorization)
+            .send()
+            .await
+            .map_err(|error| format!("GET {object}: {error}"))?;
+        let status = response.status();
+        if status.is_success() {
+            response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|error| format!("GET {object} body: {error}"))
+        } else {
+            Err(format!("GET {object}: status {status}"))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a live MinIO (LIVE_MINIO)"]
+    async fn live_put_then_get_round_trips_the_object() {
+        let Some(settings) = live_settings() else {
+            return;
+        };
+        let uploader = Uploader::new(&settings).expect("uploader");
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("admin.live-round-trip.log.gz");
+        let payload: Vec<u8> = (0..64 * 1024u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &payload).expect("fixture");
+
+        uploader.put_file(&path).await.expect("put");
+
+        let stored = get_object(&uploader, "admin.live-round-trip.log.gz")
+            .await
+            .expect("get");
+        assert_eq!(stored, payload, "stored bytes must equal the sent bytes");
     }
 }

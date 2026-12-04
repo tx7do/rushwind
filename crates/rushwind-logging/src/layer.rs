@@ -109,10 +109,34 @@ where
 }
 
 /// The per-output filter: this sink's level ceiling plus target
-/// exclusions (prefix match).
-pub fn filter_for(level: LevelFilter, excluded: &[String]) -> impl Filter<Registry> + Clone {
-    let excluded = excluded.to_vec();
-    tracing_subscriber::filter::filter_fn(move |metadata| allowed(metadata, level, &excluded))
+/// exclusions (prefix match). A named struct — the runtime hands it
+/// to a `reload` handle, which needs a concrete type to swap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkFilter {
+    level: LevelFilter,
+    excluded: Vec<String>,
+}
+
+impl SinkFilter {
+    /// Builds the filter for one output declaration.
+    pub fn new(level: LevelFilter, excluded: Vec<String>) -> Self {
+        Self { level, excluded }
+    }
+}
+
+impl Filter<Registry> for SinkFilter {
+    fn enabled(
+        &self,
+        metadata: &tracing::Metadata<'_>,
+        _cx: &tracing_subscriber::layer::Context<'_, Registry>,
+    ) -> bool {
+        allowed(metadata, self.level, &self.excluded)
+    }
+}
+
+/// The per-output filter for a declaration.
+pub fn filter_for(level: LevelFilter, excluded: &[String]) -> SinkFilter {
+    SinkFilter::new(level, excluded.to_vec())
 }
 
 /// Whether a metadata record passes one sink's filter.
