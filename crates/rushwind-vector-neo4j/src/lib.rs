@@ -37,8 +37,8 @@
 use std::time::Duration;
 
 use rushwind_vector::{
-    distance_to_score, BoxFuture, DistanceMetric, Hit, SearchResult, VectorError, VectorIndex,
-    VectorQuery,
+    distance_to_score, BoxFuture, DistanceMetric, Hit, Payload, PayloadFilter, PayloadValue,
+    SearchResult, VectorError, VectorIndex, VectorQuery,
 };
 use serde_json::json;
 
@@ -120,9 +120,121 @@ pub struct Neo4jVectorIndex {
         std::sync::Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>,
 }
 
+/// The `SET n.<key> = $p_<key>` tail storing the payload properties.
+///
+/// The property keys are the payload keys verbatim — a key that is
+/// not a bare Cypher identifier would need backticks, which payload
+/// keys from this contract are expected to be.
+fn payload_sets(payload: Option<&Payload>) -> String {
+    payload
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| format!(", n.{key} = $p_{key}"))
+        .collect()
+}
+
+/// The parameter document for the merge: id, vector and the payload
+/// values under their `p_` names.
+fn payload_params(id: &str, vector: &[f32], payload: Option<&Payload>) -> serde_json::Value {
+    let mut params = serde_json::Map::new();
+    params.insert("id".to_string(), json!(id));
+    params.insert("vector".to_string(), json!(vector));
+    for (key, value) in payload.into_iter().flatten() {
+        params.insert(format!("p_{key}"), payload_value_json(value));
+    }
+    serde_json::Value::Object(params)
+}
+
+/// Renders one payload value for a parameter document.
+fn payload_value_json(value: &PayloadValue) -> serde_json::Value {
+    match value {
+        PayloadValue::Text(text) => json!(text),
+        PayloadValue::Number(number) => json!(number),
+        PayloadValue::Bool(flag) => json!(flag),
+    }
+}
+
+/// Renders the payload predicate as a Cypher `WHERE` body over the
+/// node.
+///
+/// Cypher has no `IN`/`EXISTS` leaf: membership is `IN [...]`,
+/// existence `IS NOT NULL` (a node lacking the property reads null,
+/// which is the contract's absent-key semantics). Values are inlined
+/// as Cypher literals; the search statement carries no parameters of
+/// its own beyond the vector and top-k.
+fn filter_cypher(filter: &PayloadFilter) -> Result<String, VectorError> {
+    Ok(match filter {
+        PayloadFilter::Eq { key, value } => {
+            format!("node.{key} = {}", cypher_value(value))
+        }
+        PayloadFilter::In { key, values } => {
+            if values.is_empty() {
+                return Err(VectorError::InvalidQuery(
+                    "an IN filter needs at least one value".to_string(),
+                ));
+            }
+            format!(
+                "node.{key} IN [{}]",
+                values
+                    .iter()
+                    .map(cypher_value)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        PayloadFilter::Range { key, low, high } => {
+            let mut arms = Vec::new();
+            if let Some(low) = low {
+                arms.push(format!("node.{key} >= {}", cypher_value(low)));
+            }
+            if let Some(high) = high {
+                arms.push(format!("node.{key} <= {}", cypher_value(high)));
+            }
+            if arms.is_empty() {
+                return Err(VectorError::InvalidQuery(
+                    "a range filter needs at least one bound".to_string(),
+                ));
+            }
+            format!("({})", arms.join(" AND "))
+        }
+        PayloadFilter::Exists { key } => format!("node.{key} IS NOT NULL"),
+        PayloadFilter::All(children) => {
+            let arms = children
+                .iter()
+                .map(filter_cypher)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("({})", arms.join(" AND "))
+        }
+        PayloadFilter::Any(children) => {
+            let arms = children
+                .iter()
+                .map(filter_cypher)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("({})", arms.join(" OR "))
+        }
+        PayloadFilter::Not(child) => format!("NOT ({})", filter_cypher(child)?),
+    })
+}
+
+/// Renders a value as a Cypher literal.
+fn cypher_value(value: &PayloadValue) -> String {
+    match value {
+        PayloadValue::Text(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        PayloadValue::Number(number) => number.to_string(),
+        PayloadValue::Bool(flag) => flag.to_string(),
+    }
+}
+
 impl Neo4jVectorIndex {
     /// Builds the engine; fails when the URL is unset.
-    pub fn new(options: Neo4jOptions) -> Result<Self, VectorError> {
+    pub fn new(mut options: Neo4jOptions) -> Result<Self, VectorError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.url.trim().is_empty() {
             return Err(VectorError::InvalidQuery("neo4j: url unset".to_string()));
         }
@@ -307,15 +419,15 @@ fn extract_got(message: &str) -> Option<usize> {
     None
 }
 
-impl VectorIndex for Neo4jVectorIndex {
-    fn upsert<'a>(
-        &'a self,
-        collection: &'a str,
-        id: &'a str,
-        field: &'a str,
-        vector: &'a [f32],
-    ) -> BoxFuture<'a, Result<(), VectorError>> {
-        Box::pin(async move {
+impl Neo4jVectorIndex {
+    async fn upsert_inner(
+        &self,
+        collection: &str,
+        id: &str,
+        field: &str,
+        vector: &[f32],
+        payload: Option<&Payload>,
+    ) -> Result<(), VectorError> {
             if vector.is_empty() {
                 return Err(VectorError::InvalidQuery("vector is empty".to_string()));
             }
@@ -372,9 +484,10 @@ impl VectorIndex for Neo4jVectorIndex {
                 }
                 self.run(
                     &format!(
-                        "MERGE (n:{node_label} {{contractId: $id}}) SET n.embedding = $vector"
+                        "MERGE (n:{node_label} {{contractId: $id}}) SET n.embedding = $vector{}",
+                        payload_sets(payload)
                     ),
-                    json!({"id": id, "vector": vector}),
+                    payload_params(id, vector, payload),
                     &format!("merge {node_label}"),
                 )
                 .await?;
@@ -386,9 +499,32 @@ impl VectorIndex for Neo4jVectorIndex {
                     .insert(node_label);
             }
             Ok(())
-        })
+    }
+}
+impl VectorIndex for Neo4jVectorIndex {
+    fn upsert<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move { self.upsert_inner(collection, id, field, vector, None).await })
     }
 
+    fn upsert_with_payload<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+        payload: &'a Payload,
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move {
+            self.upsert_inner(collection, id, field, vector, Some(payload))
+                .await
+        })
+    }
     fn search<'a>(
         &'a self,
         collection: &'a str,
@@ -411,7 +547,13 @@ impl VectorIndex for Neo4jVectorIndex {
             let rows = match self
                 .run(
                     &format!(
-                        "CALL db.index.vector.queryNodes('{index_name}', $topk, $vector) YIELD node, score RETURN node.contractId AS id, score"
+                        "CALL db.index.vector.queryNodes('{index_name}', $topk, $vector) YIELD node, score{} RETURN node.contractId AS id, score",
+                        match &query.filter {
+                            None => String::new(),
+                            // `queryNodes` has no predicate argument; the
+                            // filter rides a WITH/WHERE after the yield.
+                            Some(filter) => format!(" WITH node, score WHERE {}", filter_cypher(filter)?),
+                        }
                     ),
                     json!({"topk": query.top_k, "vector": query.vector}),
                     &format!("knn {node_label}"),
@@ -499,5 +641,86 @@ impl VectorIndex for Neo4jVectorIndex {
 
     fn close(&self) -> BoxFuture<'_, Result<(), VectorError>> {
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn the_leaves_render_as_cypher_predicates() {
+        assert_eq!(
+            filter_cypher(&PayloadFilter::Eq {
+                key: "tenant".into(),
+                value: PayloadValue::Text("a".into()),
+            })
+            .expect("renders"),
+            "node.tenant = 'a'"
+        );
+        assert_eq!(
+            filter_cypher(&PayloadFilter::Exists { key: "k".into() }).expect("renders"),
+            "node.k IS NOT NULL"
+        );
+    }
+
+    #[test]
+    fn membership_and_ranges_use_their_operators() {
+        let any = filter_cypher(&PayloadFilter::In {
+            key: "k".into(),
+            values: vec![PayloadValue::Text("a".into()), PayloadValue::Text("b".into())],
+        })
+        .expect("renders");
+        assert_eq!(any, "node.k IN ['a', 'b']");
+
+        let range = filter_cypher(&PayloadFilter::Range {
+            key: "year".into(),
+            low: Some(PayloadValue::Number(2019.0)),
+            high: Some(PayloadValue::Number(2021.0)),
+        })
+        .expect("renders");
+        assert_eq!(range, "(node.year >= 2019 AND node.year <= 2021)");
+    }
+
+    #[test]
+    fn the_combinators_and_negation_render() {
+        let both = filter_cypher(&PayloadFilter::All(vec![
+            PayloadFilter::Exists { key: "a".into() },
+            PayloadFilter::Exists { key: "b".into() },
+        ]))
+        .expect("renders");
+        assert_eq!(both, "(node.a IS NOT NULL AND node.b IS NOT NULL)");
+
+        let not = filter_cypher(&PayloadFilter::Not(Box::new(PayloadFilter::Exists {
+            key: "a".into(),
+        })))
+        .expect("renders");
+        assert_eq!(not, "NOT (node.a IS NOT NULL)");
+    }
+
+    #[test]
+    fn the_merge_stores_the_payload() {
+        let payload: Payload = [
+            ("tenant".to_string(), PayloadValue::Text("a".into())),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(payload_sets(Some(&payload)), ", n.tenant = $p_tenant");
+        let params = payload_params("x", &[1.0], Some(&payload));
+        assert_eq!(params["p_tenant"], json!("a"));
+        assert_eq!(params["id"], json!("x"));
+    }
+
+    #[test]
+    fn literals_escape() {
+        assert_eq!(cypher_value(&PayloadValue::Text("a'b".into())), "'a\\'b'");
+    }
+
+    #[test]
+    fn degenerate_leaves_refuse() {
+        assert!(matches!(
+            filter_cypher(&PayloadFilter::In { key: "k".into(), values: Vec::new() }),
+            Err(VectorError::InvalidQuery(_))
+        ));
     }
 }

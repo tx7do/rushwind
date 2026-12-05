@@ -308,3 +308,46 @@ async fn disconnect_is_idempotent_and_gates_calls() {
 fn swallow() -> Handler {
     Arc::new(|_event| Box::pin(async { Ok(()) }) as BoxFuture<'static, Result<(), BrokerError>>)
 }
+
+/// request-reply over AMQP direct reply-to: the responder answers
+/// onto the request's `reply_to` pseudo-queue, and the call resolves
+/// with the answer payload.
+#[tokio::test]
+async fn request_round_trips_through_direct_reply_to() {
+    let broker = Arc::new(broker().await);
+    let responder = Arc::clone(&broker);
+    let mut subscriber = broker
+        .subscribe(
+            "rushwind-live.rabbit.request",
+            Arc::new(move |event| {
+                let responder = Arc::clone(&responder);
+                Box::pin(async move {
+                    let reply_to = event
+                        .message()
+                        .headers
+                        .get("reply_to")
+                        .cloned()
+                        .expect("the request carries its reply topic");
+                    responder
+                        .publish(&reply_to, Message::from_payload(b"pong".to_vec()))
+                        .await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .expect("responder subscribes");
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        broker.request(
+            "rushwind-live.rabbit.request",
+            Message::from_payload(b"ping".to_vec()),
+        ),
+    )
+    .await
+    .expect("the request resolves")
+    .expect("the request succeeds");
+    assert_eq!(answer.payload, b"pong");
+    subscriber.unsubscribe().await.expect("unsubscribe");
+}

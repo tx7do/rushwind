@@ -282,11 +282,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 位置 | 責務 |
 |:---|:---|
 | `crates/rushwind-script` | スクリプトエンジン契約：能力分割 trait 族（loader / executor / global / function / module / watch の六能力集約、sandbox / runtime-hook / sync / quota の四能力独立）、probe メソッドが能力検出面、`ScriptValue` データ橋、名前キー・ファクトリレジストリ、`EnginePool` / `AutoGrowEnginePool`、`Manager`。ソース契約 `ScriptSource` / `SignalStream` とローカルキャリア・組合せ（memory、file mtime ポーリング、静的ツリー + プレフィックス、二戦略多源集約、TTL 失効監視キャッシュ、変換チェーン） |
-| `crates/rushwind-script-wasm` | Wasm エンジン：純インタプリタ wasmi 上のモジュールインスタンス化と `_start` エクスポート呼び出し、スカラー global の読み書き、シグネチャ厳格にマーシャルしたエクスポート関数呼び出し。非同期ホスト関数は誠実に拒否（同期インタプリタに橋はない）、残りの能力は恒久拒否 |
-| `crates/rushwind-script-cel` | CEL エンジン：cel-rust による式コンパイルと評価、`ScriptValue` 変数橋、map のプレフィックス付きグローバル変数への平坦化 |
+| `crates/rushwind-script-wasm` | Wasm エンジン：純インタプリタ wasmi 上のモジュールインスタンス化と `_start` エクスポート呼び出し、スカラー global の読み書き、シグネチャ厳格にマーシャルしたエクスポート関数呼び出し、モジュールの平坦化、ソース変更時の再読み込み、同期実行面と燃料クォータ、ランタイムフック、サンドボックス探針。非同期ホスト関数は誠実に拒否（同期インタプリタに橋はない） |
+| `crates/rushwind-script-cel` | CEL エンジン：cel-rust による式コンパイルと評価、`ScriptValue` 変数橋、map のプレフィックス付きグローバル変数への平坦化、同期実行面と実行前フック |
 | `crates/rushwind-script-lua` | Lua エンジン：mlua の vendored Lua 5.4、標準ライブラリ・ホワイトリスト・サンドボックス、ホスト関数登録、命令配額フックによる真中断と事後タイムアウト検査、watch リロード |
-| `crates/rushwind-script-javascript` | JavaScript エンジン：専用アクタースレッドで走る boa（コマンドチャネル + 一回限りの応答、直列実行）、global／module／スクリプト関数の橋渡し、結果配列の意味論、事後配額検査 |
-| `crates/rushwind-script-starlark` | Starlark エンジン：starlark-rust 標準方言のモジュール評価、ホスト環境注入、スクリプト関数呼び出し、JSON シリアライズ値の読み戻し、watch 再キュー |
+| `crates/rushwind-script-javascript` | JavaScript エンジン：専用アクタースレッドで走る boa（コマンドチャネル + 一回限りの応答、直列実行）、global／module／スクリプト関数の橋渡し、結果配列の意味論、事後配額検査、組込み global のサンドボックス許可リスト（未掲載のものは realm から削除） |
+| `crates/rushwind-script-starlark` | Starlark エンジン：starlark-rust 方言のモジュール評価、ホスト環境注入、スクリプト関数呼び出し、JSON シリアライズ値の読み戻し、watch 再キュー、方言サンドボックス（`def`/`lambda`/`load` スイッチ）、同期実行面、tick 配額、実行前フック |
 | `crates/rushwind-script-config` | 設定ソース橋：任意の設定ドメイン `Source` をスクリプト `ScriptSource` に適合——不在は not found へ、エラー分類橋（NotWatchable→能力非対応）、シグナルストリーム直通 |
 
 ### AI とオブジェクトストレージ
@@ -303,7 +303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | 位置 | 責務 |
 |:---|:---|
-| `crates/rushwind-bootstrap` | 設定駆動の組み立て：YAML → 各ドメインのエンジン（ストレージ／レジストリ／認証／認可／broker／キャッシュ／サーキットブレーカー／レートリミット／ロック／ベクトル検索／AI／オブジェクトストレージ／メトリクス／設定ソース／スクリプト）+ HTTP サーバ（ルートパッケージ、エッジ・ミドルウェアスタックと CORS、サブツリーごとの認証認可ラップ、feature ゲートのヘルス・メトリクス・マウント）+ cron トランスポート、すべて単一ライフサイクルへ合流 |
+| `crates/rushwind-bootstrap` | 設定駆動の組み立て：YAML → 各ドメインのエンジン（ストレージ／レジストリ／認証／認可／broker／キャッシュ／サーキットブレーカー／レートリミット／ロック／ベクトル検索／ワークフロー／トランザクション／AI／オブジェクトストレージ／メトリクス／設定ソース／スクリプト）+ HTTP サーバ（ルートパッケージ、エッジ・ミドルウェアスタックと CORS、サブツリーごとの認証認可ラップ、feature ゲートのヘルス・メトリクス・マウント）+ cron トランスポート、すべて単一ライフサイクルへ合流 |
 | `crates/rushwind-testkit` | アダプター横断の適合性テストスイート（ライフサイクル／ストレージ／パスワード／ベクトル／ロック、feature ゲート）——あらゆるトランスポート・エンジンが全体を通過必須 |
 
 ### サンプル

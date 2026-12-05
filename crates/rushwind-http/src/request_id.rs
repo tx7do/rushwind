@@ -1,6 +1,7 @@
 //! The request-id middleware.
 //!
-//! Echoes the inbound `x-request-id` or mints one from the OS CSPRNG
+//! Echoes the inbound `x-request-id` (up to [`MAX_REQUEST_ID_LEN`]
+//! characters; longer ones are replaced) or mints one from the OS CSPRNG
 //! (32 hex chars, the same shape the session engine's IDs use), inserts
 //! [`RequestId`] into the request extensions, and stamps the response
 //! header so clients and logs can be correlated.
@@ -12,6 +13,12 @@ use axum::middleware::Next;
 
 /// The request-id header — lowercase, the wire form HTTP/2 normalizes to.
 pub const HEADER_X_REQUEST_ID: &str = "x-request-id";
+
+/// Longest inbound request id echoed as-is (characters). A caller is
+/// free to send an 8 KiB id; echoing it verbatim would put 8 KiB into
+/// every log line and every downstream call. Longer ids are dropped and
+/// a fresh one is minted, so the stamp always has the minted shape.
+pub const MAX_REQUEST_ID_LEN: usize = 128;
 
 /// The request id, inserted into the request extensions by
 /// [`with_request_id`]. Clone into logs and downstream calls.
@@ -45,6 +52,7 @@ pub fn with_request_id_generator(
                     .headers()
                     .get(HEADER_X_REQUEST_ID)
                     .and_then(|value| value.to_str().ok())
+                    .filter(|value| value.chars().count() <= MAX_REQUEST_ID_LEN)
                     .map(str::to_owned)
                     .unwrap_or_else(|| generate());
                 req.extensions_mut()

@@ -59,10 +59,102 @@
 use std::time::Duration;
 
 use rushwind_vector::{
-    distance_to_score, BoxFuture, DistanceMetric, Hit, SearchResult, VectorError, VectorIndex,
-    VectorQuery,
+    distance_to_score, BoxFuture, DistanceMetric, Hit, Payload, PayloadFilter, PayloadValue,
+    SearchResult, VectorError, VectorIndex, VectorQuery,
 };
 use serde_json::json;
+
+/// Renders a contract payload as the JSON object stored on the point.
+fn payload_json(payload: &Payload) -> serde_json::Map<String, serde_json::Value> {
+    payload
+        .iter()
+        .map(|(key, value)| (key.clone(), payload_value_json(value)))
+        .collect()
+}
+
+/// Renders one payload value.
+fn payload_value_json(value: &PayloadValue) -> serde_json::Value {
+    match value {
+        PayloadValue::Text(text) => json!(text),
+        PayloadValue::Number(number) => json!(number),
+        PayloadValue::Bool(flag) => json!(flag),
+    }
+}
+
+/// Renders the payload predicate as Qdrant's `filter` document.
+///
+/// Qdrant's leaves are per-key condition objects (`{"key": {"match":
+/// {"value": …}}}`); `Range` uses its own range shape and `Exists` is
+/// `is_empty: false`. The contract's absent-key semantics line up with
+/// Qdrant's: a missing key matches no positive leaf, and `must_not`
+/// over a missing key holds.
+fn filter_json(filter: &PayloadFilter) -> Result<serde_json::Value, VectorError> {
+    Ok(match filter {
+        PayloadFilter::Eq { key, value } => json!({
+            "must": [{ "key": key, "match": { "value": payload_value_json(value) } }],
+        }),
+        PayloadFilter::In { key, values } => json!({
+            "must": [{
+                "key": key,
+                "match": { "any": values.iter().map(payload_value_json).collect::<Vec<_>>() },
+            }],
+        }),
+        PayloadFilter::Range { key, low, high } => {
+            let mut range = serde_json::Map::new();
+            if let Some(low) = low {
+                range.insert("gte".to_string(), payload_value_json(low));
+            }
+            if let Some(high) = high {
+                range.insert("lte".to_string(), payload_value_json(high));
+            }
+            if range.is_empty() {
+                return Err(VectorError::InvalidQuery(
+                    "a range filter needs at least one bound".to_string(),
+                ));
+            }
+            json!({ "must": [{ "key": key, "range": range }] })
+        }
+        PayloadFilter::Exists { key } => json!({
+            "must": [{ "key": key, "is_empty": { "key": key } }],
+        }),
+        PayloadFilter::All(children) => {
+            let mut must = Vec::new();
+            for child in children {
+                let rendered = filter_json(child)?;
+                match rendered.get("must").and_then(serde_json::Value::as_array) {
+                    // Flatten the leaf's own `must` into ours.
+                    Some(leaves) if rendered.as_object().is_some_and(|o| o.len() == 1) => {
+                        must.extend(leaves.iter().cloned());
+                    }
+                    _ => must.push(rendered),
+                }
+            }
+            json!({ "must": must })
+        }
+        PayloadFilter::Any(children) => {
+            let mut should = Vec::new();
+            for child in children {
+                let rendered = filter_json(child)?;
+                match rendered.get("must").and_then(serde_json::Value::as_array) {
+                    Some(leaves) if rendered.as_object().is_some_and(|o| o.len() == 1) => {
+                        should.extend(leaves.iter().cloned());
+                    }
+                    _ => should.push(rendered),
+                }
+            }
+            json!({ "should": should })
+        }
+        PayloadFilter::Not(child) => {
+            let rendered = filter_json(child)?;
+            match rendered.get("must").and_then(serde_json::Value::as_array) {
+                Some(leaves) if rendered.as_object().is_some_and(|o| o.len() == 1) => {
+                    json!({ "must_not": leaves })
+                }
+                _ => json!({ "must_not": [rendered] }),
+            }
+        }
+    })
+}
 
 /// The payload key the original contract id echoes back under.
 const CONTRACT_ID_PAYLOAD: &str = "__contract_id";
@@ -115,7 +207,14 @@ fn distance_name(metric: DistanceMetric) -> &'static str {
 
 impl QdrantVectorIndex {
     /// Builds the engine; fails when the URL is unset.
-    pub fn new(options: QdrantOptions) -> Result<Self, VectorError> {
+    pub fn new(mut options: QdrantOptions) -> Result<Self, VectorError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.url.trim().is_empty() {
             return Err(VectorError::InvalidQuery("qdrant: url unset".to_string()));
         }
@@ -275,17 +374,14 @@ impl QdrantVectorIndex {
         }
         json!(uuid_from_sha1(id))
     }
-}
-
-impl VectorIndex for QdrantVectorIndex {
-    fn upsert<'a>(
-        &'a self,
-        collection: &'a str,
-        id: &'a str,
-        field: &'a str,
-        vector: &'a [f32],
-    ) -> BoxFuture<'a, Result<(), VectorError>> {
-        Box::pin(async move {
+    async fn upsert_inner(
+        &self,
+        collection: &str,
+        id: &str,
+        field: &str,
+        vector: &[f32],
+        payload: Option<&Payload>,
+    ) -> Result<(), VectorError> {
             if vector.is_empty() {
                 return Err(VectorError::InvalidQuery("vector is empty".to_string()));
             }
@@ -382,20 +478,45 @@ impl VectorIndex for QdrantVectorIndex {
             for name in &write_names {
                 vector_map.insert(name.clone(), json!(vector));
             }
+            let mut stored = payload.map(payload_json).unwrap_or_default();
+            stored.insert(CONTRACT_ID_PAYLOAD.to_string(), json!(id));
             self.send_ok(
                 reqwest::Method::PUT,
                 &format!("/collections/{collection}/points?wait=true"),
                 Some(json!({ "points": [{
                     "id": point_id,
                     "vector": vector_map,
-                    "payload": { CONTRACT_ID_PAYLOAD: id },
+                    "payload": stored,
                 }]})),
             )
             .await
             .map(|_| ())
+    }
+}
+
+impl VectorIndex for QdrantVectorIndex {
+    fn upsert<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move {
+            self.upsert_inner(collection, id, field, vector, None).await
         })
     }
 
+    fn upsert_with_payload<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+        payload: &'a Payload,
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move { self.upsert_inner(collection, id, field, vector, Some(payload)).await })
+    }
     fn search<'a>(
         &'a self,
         collection: &'a str,
@@ -445,12 +566,15 @@ impl VectorIndex for QdrantVectorIndex {
                     got: query.vector.len(),
                 });
             }
-            let body = json!({
+            let mut body = json!({
                 "vector": { "name": search_name, "vector": query.vector },
                 "limit": query.top_k,
                 "with_vector": true,
                 "with_payload": true,
             });
+            if let Some(filter) = &query.filter {
+                body["filter"] = filter_json(filter)?;
+            }
             let bytes = self
                 .send_ok(
                     reqwest::Method::POST,
@@ -527,6 +651,7 @@ impl VectorIndex for QdrantVectorIndex {
         Box::pin(async { Ok(()) })
     }
 }
+
 
 /// Converts qdrant's answer score to the contract's convention —
 /// cosine arrives as similarity (bigger-better already), euclid as a
@@ -742,5 +867,96 @@ mod tests {
             QdrantVectorIndex::new(QdrantOptions::default()),
             Err(VectorError::InvalidQuery(msg)) if msg.contains("url unset")
         ));
+    }
+
+    fn payload(pairs: &[(&str, PayloadValue)]) -> Payload {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_payload_rides_the_point_document() {
+        let stored = payload_json(&payload(&[
+            ("tenant", PayloadValue::Text("a".into())),
+            ("year", PayloadValue::Number(2020.0)),
+        ]));
+        assert_eq!(stored["tenant"], json!("a"));
+        assert_eq!(stored["year"], json!(2020.0));
+    }
+
+    #[test]
+    fn the_filter_leaves_render_as_qdrant_conditions() {
+        let eq = filter_json(&PayloadFilter::Eq {
+            key: "tenant".into(),
+            value: PayloadValue::Text("a".into()),
+        })
+        .expect("renders");
+        assert_eq!(
+            eq,
+            json!({ "must": [{ "key": "tenant", "match": { "value": "a" } }] })
+        );
+
+        let range = filter_json(&PayloadFilter::Range {
+            key: "year".into(),
+            low: Some(PayloadValue::Number(2019.0)),
+            high: None,
+        })
+        .expect("renders");
+        assert_eq!(
+            range,
+            json!({ "must": [{ "key": "year", "range": { "gte": 2019.0 } }] })
+        );
+
+        let exists = filter_json(&PayloadFilter::Exists {
+            key: "tenant".into(),
+        })
+        .expect("renders");
+        assert_eq!(
+            exists,
+            json!({ "must": [{ "key": "tenant", "is_empty": { "key": "tenant" } }] })
+        );
+    }
+
+    #[test]
+    fn the_combinators_flatten_their_children() {
+        let both = filter_json(&PayloadFilter::All(vec![
+            PayloadFilter::Exists {
+                key: "a".into(),
+            },
+            PayloadFilter::Exists {
+                key: "b".into(),
+            },
+        ]))
+        .expect("renders");
+        assert_eq!(both["must"].as_array().expect("must").len(), 2);
+
+        let not = filter_json(&PayloadFilter::Not(Box::new(PayloadFilter::Eq {
+            key: "tenant".into(),
+            value: PayloadValue::Text("a".into()),
+        })))
+        .expect("renders");
+        assert_eq!(
+            not,
+            json!({ "must_not": [{ "key": "tenant", "match": { "value": "a" } }] })
+        );
+
+        let either = filter_json(&PayloadFilter::Any(vec![PayloadFilter::Exists {
+            key: "a".into(),
+        }]))
+        .expect("renders");
+        assert_eq!(either["should"].as_array().expect("should").len(), 1);
+    }
+
+    #[test]
+    fn an_unbounded_range_refuses() {
+        let err = filter_json(&PayloadFilter::Range {
+            key: "year".into(),
+            low: None,
+            high: None,
+        })
+        .expect_err("refuses");
+        assert!(matches!(err, VectorError::InvalidQuery(ref m) if m.contains("bound")));
     }
 }

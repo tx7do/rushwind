@@ -547,6 +547,69 @@ impl rushwind_config::Source for MockSource {
     }
 }
 
+/// A workflow-client mock: a fixed handle, a fixed Succeeded
+/// status, and a close flag the sweep test observes.
+struct MockWorkflow {
+    closed: std::sync::atomic::AtomicBool,
+}
+impl rushwind_workflow::WorkflowClient for MockWorkflow {
+    fn submit<'a>(
+        &'a self,
+        _spec: &'a rushwind_workflow::WorkflowSpec,
+    ) -> rushwind_workflow::BoxFuture<
+        'a,
+        Result<rushwind_workflow::WorkflowHandle, rushwind_workflow::WorkflowError>,
+    > {
+        Box::pin(async { Ok(rushwind_workflow::WorkflowHandle {
+                    name: "w-1".to_string(),
+                    namespace: String::new(),
+                }) })
+    }
+    fn status<'a>(
+        &'a self,
+        _handle: &'a rushwind_workflow::WorkflowHandle,
+    ) -> rushwind_workflow::BoxFuture<
+        'a,
+        Result<rushwind_workflow::WorkflowStatus, rushwind_workflow::WorkflowError>,
+    > {
+        Box::pin(async {
+            Ok(rushwind_workflow::WorkflowStatus {
+                handle: rushwind_workflow::WorkflowHandle {
+                    name: "w-1".to_string(),
+                    namespace: String::new(),
+                },
+                phase: rushwind_workflow::Phase::Succeeded,
+            })
+        })
+    }
+    fn cancel<'a>(
+        &'a self,
+        _handle: &'a rushwind_workflow::WorkflowHandle,
+    ) -> rushwind_workflow::BoxFuture<'a, Result<(), rushwind_workflow::WorkflowError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn close(&self) -> Result<(), rushwind_workflow::WorkflowError> {
+        self.closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A transaction-client mock recording that close ran.
+struct MockTransaction {
+    closed: std::sync::atomic::AtomicBool,
+}
+impl rushwind_transaction::TransactionClient for MockTransaction {
+    fn close<'a>(
+        &'a self,
+    ) -> rushwind_transaction::BoxFuture<'a, Result<(), rushwind_transaction::TransactionError>>
+    {
+        self.closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 const FAMILIES_YAML: &str = r#"
 authn:
   a1: { engine: mockauthn, settings: {} }
@@ -564,6 +627,10 @@ locks:
   k1: { engine: mocklock, settings: {} }
 vectors:
   v1: { engine: mockvector, settings: {} }
+workflows:
+  wf1: { engine: mockworkflow, settings: {} }
+transactions:
+  tx1: { engine: mocktransaction, settings: {} }
 metrics:
   engine: mockmetrics
   settings: {}
@@ -613,6 +680,20 @@ async fn families_assemble_into_their_exposures() {
         .vector_factory("mockvector", |_settings| {
             Box::pin(async move { Ok(Arc::new(MockVector) as Arc<dyn VectorIndex>) })
         })
+        .workflow_factory("mockworkflow", |_settings| {
+            Box::pin(async move {
+                Ok(Arc::new(MockWorkflow {
+                    closed: std::sync::atomic::AtomicBool::new(false),
+                }) as Arc<dyn rushwind_workflow::WorkflowClient>)
+            })
+        })
+        .transaction_factory("mocktransaction", |_settings| {
+            Box::pin(async move {
+                Ok(Arc::new(MockTransaction {
+                    closed: std::sync::atomic::AtomicBool::new(false),
+                }) as Arc<dyn rushwind_transaction::TransactionClient>)
+            })
+        })
         .metrics_factory("mockmetrics", |_settings| {
             Box::pin(async move { Ok(Arc::new(MockMetrics) as Arc<dyn Metrics>) })
         })
@@ -660,6 +741,14 @@ async fn families_assemble_into_their_exposures() {
     assert!(bootstrapped.locks.contains_key("k1"));
     assert_eq!(bootstrapped.vectors.len(), 1, "vector instance map");
     assert!(bootstrapped.vectors.contains_key("v1"));
+    assert_eq!(bootstrapped.workflows.len(), 1, "workflow instance map");
+    assert!(bootstrapped.workflows.contains_key("wf1"));
+    assert_eq!(
+        bootstrapped.transactions.len(),
+        1,
+        "transaction instance map"
+    );
+    assert!(bootstrapped.transactions.contains_key("tx1"));
     assert!(bootstrapped.ai.is_some(), "ai single instance");
     assert!(
         bootstrapped.object_storage.is_some(),
@@ -681,6 +770,112 @@ async fn families_assemble_into_their_exposures() {
         source.load("missing").await.is_err(),
         "all-absent resolves to the unresolved error"
     );
+}
+
+/// Workflow and transaction clients assemble into their instance
+/// maps, and the shutdown sweep calls each one's close.
+#[tokio::test]
+async fn workflows_and_transactions_close_on_shutdown() {
+    let workflow_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let transaction_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wf_flag = Arc::clone(&workflow_closed);
+    let tx_flag = Arc::clone(&transaction_closed);
+
+    let yaml = r#"
+workflows:
+  wf1: { engine: mockworkflow, settings: {} }
+transactions:
+  tx1: { engine: mocktransaction, settings: {} }
+servers: []
+"#;
+    let bootstrapped = Bootstrap::from_yaml_str(yaml)
+        .expect("yaml must parse")
+        .workflow_factory("mockworkflow", move |_settings| {
+            let flag = Arc::clone(&wf_flag);
+            Box::pin(async move {
+                Ok(Arc::new(MockWorkflowWith(flag)) as Arc<dyn rushwind_workflow::WorkflowClient>)
+            })
+        })
+        .transaction_factory("mocktransaction", move |_settings| {
+            let flag = Arc::clone(&tx_flag);
+            Box::pin(async move {
+                Ok(Arc::new(MockTransactionWith(flag))
+                    as Arc<dyn rushwind_transaction::TransactionClient>)
+            })
+        })
+        .build()
+        .await
+        .expect("assembly must succeed");
+
+    assert_eq!(bootstrapped.workflows.len(), 1);
+    assert_eq!(bootstrapped.transactions.len(), 1);
+
+    bootstrapped.app.stop();
+    let _ = bootstrapped
+        .app
+        .run(rushwind_transport::StopSignal::new())
+        .await;
+    assert!(
+        workflow_closed.load(std::sync::atomic::Ordering::SeqCst),
+        "the shutdown sweep closes workflow clients"
+    );
+    assert!(
+        transaction_closed.load(std::sync::atomic::Ordering::SeqCst),
+        "the shutdown sweep closes transaction clients"
+    );
+}
+
+/// A workflow-client mock whose close records into a shared flag.
+struct MockWorkflowWith(Arc<std::sync::atomic::AtomicBool>);
+impl rushwind_workflow::WorkflowClient for MockWorkflowWith {
+    fn submit<'a>(
+        &'a self,
+        _spec: &'a rushwind_workflow::WorkflowSpec,
+    ) -> rushwind_workflow::BoxFuture<
+        'a,
+        Result<rushwind_workflow::WorkflowHandle, rushwind_workflow::WorkflowError>,
+    > {
+        Box::pin(async { Ok(rushwind_workflow::WorkflowHandle {
+                    name: "w-1".to_string(),
+                    namespace: String::new(),
+                }) })
+    }
+    fn status<'a>(
+        &'a self,
+        handle: &'a rushwind_workflow::WorkflowHandle,
+    ) -> rushwind_workflow::BoxFuture<
+        'a,
+        Result<rushwind_workflow::WorkflowStatus, rushwind_workflow::WorkflowError>,
+    > {
+        Box::pin(async move {
+            Ok(rushwind_workflow::WorkflowStatus {
+                handle: handle.clone(),
+                phase: rushwind_workflow::Phase::Running,
+            })
+        })
+    }
+    fn cancel<'a>(
+        &'a self,
+        _handle: &'a rushwind_workflow::WorkflowHandle,
+    ) -> rushwind_workflow::BoxFuture<'a, Result<(), rushwind_workflow::WorkflowError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn close(&self) -> Result<(), rushwind_workflow::WorkflowError> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A transaction-client mock whose close records into a shared flag.
+struct MockTransactionWith(Arc<std::sync::atomic::AtomicBool>);
+impl rushwind_transaction::TransactionClient for MockTransactionWith {
+    fn close<'a>(
+        &'a self,
+    ) -> rushwind_transaction::BoxFuture<'a, Result<(), rushwind_transaction::TransactionError>>
+    {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// An engine name with no registered factory fails the assembly
@@ -1047,4 +1242,126 @@ async fn run_logged_surfaces_the_non_cooperative_outcome() {
     assert!(
         matches!(outcome, Err(ServerError::Failed(message)) if message.contains("failing fixture"))
     );
+}
+
+/// A guarded vector instance rejects a vector of the wrong width before
+/// the engine sees it; an unguarded one forwards unchanged.
+#[tokio::test]
+async fn the_vector_guard_setting_wraps_the_index() {
+    const GUARDED: &str = r#"
+vectors:
+  guarded: { engine: mockvector, settings: {}, guard: true }
+  plain: { engine: mockvector, settings: {} }
+servers: []
+"#;
+    let bootstrapped = Bootstrap::from_yaml_str(GUARDED)
+        .expect("bootstrap parses")
+        .vector_factory("mockvector", |_settings| {
+            Box::pin(async move { Ok(Arc::new(MockVector) as Arc<dyn VectorIndex>) })
+        })
+        .build()
+        .await
+        .expect("bootstraps");
+
+    let guarded = &bootstrapped.vectors["guarded"];
+    guarded
+        .upsert("docs", "a", "embedding", &[1.0, 2.0])
+        .await
+        .expect("the first upsert fixes the width");
+    assert!(matches!(
+        guarded.upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0]).await,
+        Err(rushwind_vector::VectorError::DimensionMismatch { .. })
+    ));
+
+    // The unguarded instance forwards whatever it is given.
+    let plain = &bootstrapped.vectors["plain"];
+    plain
+        .upsert("docs", "a", "embedding", &[1.0, 2.0])
+        .await
+        .expect("accepts");
+    plain
+        .upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0])
+        .await
+        .expect("still accepts a different width");
+}
+
+/// `settings.parentColumn` mounts the crud pack's hierarchy routes;
+/// an absent one leaves them unmounted (501), and a non-string is a
+/// loud configuration error rather than a silently ignored typo.
+#[tokio::test]
+async fn the_crud_pack_mounts_hierarchy_from_settings() {
+    use rushwind_storage::{ColumnKind, Repository, Schema};
+    use rushwind_storage_memory::MemoryRepo;
+    use tower::ServiceExt;
+
+    let schema = Schema::builder("widgets", "id")
+        .column("parent_id", ColumnKind::Int)
+        .build()
+        .expect("schema");
+    let repository: Arc<dyn Repository> = Arc::new(MemoryRepo::new(schema).expect("repo"));
+    let input = || RouteInput {
+        repository: Some(Arc::clone(&repository)),
+        authn: HashMap::new(),
+        authz: HashMap::new(),
+        brokers: HashMap::new(),
+        caches: HashMap::new(),
+        circuitbreakers: HashMap::new(),
+        limiters: HashMap::new(),
+        locks: HashMap::new(),
+        vectors: HashMap::new(),
+        ai: None,
+        object_storage: None,
+        config: None,
+        metrics: None,
+        scripts: None,
+    };
+    let endpoint = |settings: serde_json::Value| StorageEndpointConfig {
+        nest: "/widgets".to_string(),
+        api: "crud".to_string(),
+        settings,
+        viewer: Some(ViewerPolicy::All),
+        authn: None,
+        authz: None,
+    };
+
+    // Mounted: the route exists (the engine has no rows, so the walk
+    // answers an empty list rather than 404/501).
+    let mounted = Router::new().nest(
+        "/widgets",
+        crud_api_pack(
+            &endpoint(serde_json::json!({ "parentColumn": "parent_id" })),
+            input(),
+        )
+        .expect("mounts"),
+    );
+    let response = mounted
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/widgets/1/descendants")
+                .body(axum::body::Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), 200);
+
+    // Absent: the route still exists but answers 501 (unmounted).
+    let bare = Router::new().nest(
+        "/widgets",
+        crud_api_pack(&endpoint(serde_json::Value::Null), input()).expect("mounts"),
+    );
+    let response = bare
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/widgets/1/descendants")
+                .body(axum::body::Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), 501);
+
+    // A non-string is refused at assembly time.
+    let broken = crud_api_pack(&endpoint(serde_json::json!({ "parentColumn": 7 })), input());
+    assert!(broken.is_err(), "a non-string parentColumn must fail");
 }

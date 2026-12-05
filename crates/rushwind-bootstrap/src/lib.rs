@@ -29,7 +29,9 @@
 //! | circuit breaker | `circuitbreakers.<instance>.engine` | [`Bootstrap::circuitbreaker_factory`] | [`Bootstrapped::circuitbreakers`] |
 //! | rate limiter | `limiters.<instance>.engine` | [`Bootstrap::limiter_factory`] | [`Bootstrapped::limiters`] |
 //! | lock | `locks.<instance>.engine` | [`Bootstrap::lock_factory`] | [`Bootstrapped::locks`] |
-//! | vector index | `vectors.<instance>.engine` | [`Bootstrap::vector_factory`] | [`Bootstrapped::vectors`] |
+//! | vector index | `vectors.<instance>.engine` (+ `guard: true` wraps in the validating guard) | [`Bootstrap::vector_factory`] | [`Bootstrapped::vectors`] |
+//! | workflow | `workflows.<instance>.engine` | [`Bootstrap::workflow_factory`] | [`Bootstrapped::workflows`] (closed by a shutdown sweep) |
+//! | transaction | `transactions.<instance>.engine` | [`Bootstrap::transaction_factory`] | [`Bootstrapped::transactions`] (closed by a shutdown sweep) |
 //! | AI chat | `ai.engine` | [`Bootstrap::ai_factory`] | [`Bootstrapped::ai`] |
 //! | object storage | `oss.engine` | [`Bootstrap::oss_factory`] | [`Bootstrapped::object_storage`] |
 //! | metrics | `metrics.engine` | [`Bootstrap::metrics_factory`] | [`Bootstrapped::metrics`] |
@@ -157,10 +159,12 @@ use rushwind_ratelimit::Limiter;
 use rushwind_registry::{Discovery, Registrar, Registration, RegistrationHandle};
 use rushwind_script::Manager as ScriptManager;
 use rushwind_storage::Repository;
+use rushwind_transaction::TransactionClient;
 use rushwind_transport::{Instance, Server, ServerError, StopSignal};
 use rushwind_transport_axum::AxumServer;
 use rushwind_transport_cron::{CronJob, CronServer};
 use rushwind_vector::VectorIndex;
+use rushwind_workflow::WorkflowClient;
 
 #[cfg(feature = "health")]
 use rushwind_health::Health;
@@ -266,6 +270,12 @@ pub struct Bootstrapped {
     /// The assembled vector indexes, keyed by their configured instance
     /// names.
     pub vectors: HashMap<String, Arc<dyn VectorIndex>>,
+    /// The assembled workflow clients, keyed by their configured
+    /// instance names. A shutdown sweep closes each.
+    pub workflows: HashMap<String, Arc<dyn WorkflowClient>>,
+    /// The assembled transaction clients, keyed by their configured
+    /// instance names. A shutdown sweep closes each.
+    pub transactions: HashMap<String, Arc<dyn TransactionClient>>,
     /// The assembled AI chat model, when the document declared one.
     pub ai: Option<Arc<dyn ChatModel>>,
     /// The assembled object-storage engine, when the document declared
@@ -493,6 +503,8 @@ factory_fn_type!(CircuitBreakerFactoryFn, dyn CircuitBreaker);
 factory_fn_type!(LimiterFactoryFn, dyn Limiter);
 factory_fn_type!(LockFactoryFn, dyn LockManager);
 factory_fn_type!(VectorFactoryFn, dyn VectorIndex);
+factory_fn_type!(WorkflowFactoryFn, dyn WorkflowClient);
+factory_fn_type!(TransactionFactoryFn, dyn TransactionClient);
 factory_fn_type!(MetricsFactoryFn, dyn Metrics);
 factory_fn_type!(AiFactoryFn, dyn ChatModel);
 factory_fn_type!(OssFactoryFn, dyn ObjectStorage);
@@ -515,6 +527,8 @@ pub struct Bootstrap {
     limiter_factories: HashMap<String, LimiterFactoryFn>,
     lock_factories: HashMap<String, LockFactoryFn>,
     vector_factories: HashMap<String, VectorFactoryFn>,
+    workflow_factories: HashMap<String, WorkflowFactoryFn>,
+    transaction_factories: HashMap<String, TransactionFactoryFn>,
     metrics_factories: HashMap<String, MetricsFactoryFn>,
     ai_factories: HashMap<String, AiFactoryFn>,
     oss_factories: HashMap<String, OssFactoryFn>,
@@ -581,6 +595,8 @@ impl Bootstrap {
             limiter_factories: HashMap::new(),
             lock_factories: HashMap::new(),
             vector_factories: HashMap::new(),
+            workflow_factories: HashMap::new(),
+            transaction_factories: HashMap::new(),
             metrics_factories: HashMap::new(),
             ai_factories: HashMap::new(),
             oss_factories: HashMap::new(),
@@ -725,6 +741,18 @@ impl Bootstrap {
         "Registers a named vector-index factory, mountable from `vectors.<instance>.engine`. The closure turns engine-specific settings into the index."
     );
     factory_builder!(
+        workflow_factory,
+        workflow_factories,
+        dyn WorkflowClient,
+        "Registers a named workflow-client factory, mountable from `workflows.<instance>.engine`. The closure turns engine-specific settings into the client; the shutdown sweep closes each."
+    );
+    factory_builder!(
+        transaction_factory,
+        transaction_factories,
+        dyn TransactionClient,
+        "Registers a named transaction-client factory, mountable from `transactions.<instance>.engine`. The closure turns engine-specific settings into the client; the shutdown sweep closes each."
+    );
+    factory_builder!(
         metrics_factory,
         metrics_factories,
         dyn Metrics,
@@ -830,13 +858,25 @@ impl Bootstrap {
             "limiter engine"
         );
         assemble_named!(locks, locks, lock_factories, dyn LockManager, "lock engine");
-        assemble_named!(
-            vectors,
-            vectors,
-            vector_factories,
-            dyn VectorIndex,
-            "vector engine"
-        );
+        // Vector indexes are assembled by hand, not through the macro:
+        // each may additionally be wrapped in the validating guard.
+        let mut vectors: HashMap<String, Arc<dyn VectorIndex>> = HashMap::new();
+        for (instance, engine) in &self.config.vectors {
+            let factory =
+                self.vector_factories
+                    .get(&engine.engine)
+                    .ok_or_else(|| BootstrapError::UnknownEngine {
+                        domain: "vector engine".to_string(),
+                        name: engine.engine.clone(),
+                    })?;
+            let index = factory(engine.settings.clone()).await?;
+            let index: Arc<dyn VectorIndex> = if engine.guard {
+                Arc::new(rushwind_vector_guard::Guard::new(index))
+            } else {
+                index
+            };
+            vectors.insert(instance.clone(), index);
+        }
 
         // The AI chat model: a single instance.
         let ai = match &self.config.ai {
@@ -962,6 +1002,51 @@ impl Bootstrap {
                 }
             });
             scripts = Some(manager);
+        }
+
+        // Workflow clients: assembled through the factory table and
+        // closed by a shutdown sweep (the contract's `Client::Close`
+        // lifecycle face).
+        assemble_named!(
+            workflows,
+            workflows,
+            workflow_factories,
+            dyn WorkflowClient,
+            "workflow engine"
+        );
+        if !workflows.is_empty() {
+            let closable: Vec<Arc<dyn WorkflowClient>> = workflows.values().cloned().collect();
+            builder = builder.before_stop(move |_budget| {
+                let closable = closable.clone();
+                async move {
+                    for client in &closable {
+                        let _ = client.close();
+                    }
+                    Ok::<(), ServerError>(())
+                }
+            });
+        }
+
+        // Transaction clients: assembled through the factory table and
+        // closed by a shutdown sweep.
+        assemble_named!(
+            transactions,
+            transactions,
+            transaction_factories,
+            dyn TransactionClient,
+            "transaction engine"
+        );
+        if !transactions.is_empty() {
+            let closable: Vec<Arc<dyn TransactionClient>> = transactions.values().cloned().collect();
+            builder = builder.before_stop(move |_budget| {
+                let closable = closable.clone();
+                async move {
+                    for client in &closable {
+                        let _ = client.close().await;
+                    }
+                    Ok::<(), ServerError>(())
+                }
+            });
         }
 
         // The health aggregator (feature `health`).
@@ -1262,6 +1347,8 @@ impl Bootstrap {
             limiters,
             locks,
             vectors,
+            workflows,
+            transactions,
             ai,
             object_storage,
             config,

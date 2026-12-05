@@ -90,6 +90,7 @@ rushwind-broker = { workspace = true }
 rushwind-cache = { workspace = true }
 rushwind-lock = { workspace = true }
 rushwind-vector = { workspace = true }
+rushwind-vector-guard = { workspace = true }
 rushwind-config = { workspace = true }
 rushwind-metrics = { workspace = true }
 rushwind-ratelimit = { workspace = true }
@@ -97,6 +98,8 @@ rushwind-circuitbreaker = { workspace = true }
 rushwind-oss = { workspace = true }
 rushwind-ai = { workspace = true }
 rushwind-script = { workspace = true }
+rushwind-workflow = { workspace = true }
+rushwind-transaction = { workspace = true }
 rushwind-http = { workspace = true }
 rushwind-panic = { workspace = true, features = ["tracing"] }
 axum = { version = "0.8", default-features = false }
@@ -138,3 +141,4 @@ rushwind-authz-acl = { workspace = true }
 rushwind-script-lua = { workspace = true }
 tokio = { workspace = true, features = ["macros", "io-util", "net", "rt", "time"] }
 tempfile = { workspace = true }
+tower = { version = "0.5", features = ["util"] }

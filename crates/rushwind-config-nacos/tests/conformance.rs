@@ -187,3 +187,19 @@ async fn watch_pushes_on_changes() {
         .expect("stream open");
     assert_eq!(second, b"feature-x=on".to_vec());
 }
+
+/// A zero poll cadence is refused at construction instead of spinning.
+#[test]
+fn a_zero_poll_interval_is_refused() {
+    let result = NacosSource::new(NacosOptions {
+        server: "http://127.0.0.1:1".to_string(),
+        data_id: "d".to_string(),
+        poll_interval: Duration::ZERO,
+        ..NacosOptions::default()
+    });
+    let err = match result {
+        Ok(_) => panic!("zero cadence must refuse"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("poll_interval"));
+}

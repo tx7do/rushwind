@@ -129,7 +129,13 @@ fn value_of(kind: Kind, value: &str) -> QValue {
             .parse::<i64>()
             .map(|n| QValue::BigInt(Some(n)))
             .unwrap_or_else(|_| QValue::String(Some(value.to_string()))),
-        Kind::Bool => QValue::Bool(Some(value == "true")),
+        // The literal comes off the query string, so accept the textual
+        // boolean forms rather than reading anything but "true" as
+        // false.
+        Kind::Bool => QValue::Bool(Some(matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        ))),
         Kind::Text => QValue::String(Some(value.to_string())),
     }
 }
@@ -394,4 +400,24 @@ mod tests {
         // Entity-less names bind as text.
         assert_eq!(column_kind::<todo::Entity>("nope"), Kind::Text);
     }
+
+#[test]
+fn boolean_literals_accept_their_textual_forms() {
+    use sea_orm::sea_query::{Value as QValue};
+    for text in ["true", "TRUE", "1", "yes", "on"] {
+        assert_eq!(
+            super::value_of(Kind::Bool, text),
+            QValue::Bool(Some(true)),
+            "{text}"
+        );
+    }
+    for text in ["false", "FALSE", "0", "no", "off", ""] {
+        assert_eq!(
+            super::value_of(Kind::Bool, text),
+            QValue::Bool(Some(false)),
+            "{text:?}"
+        );
+    }
+}
+
 }

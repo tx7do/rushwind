@@ -282,11 +282,11 @@ The first two sections are the framework (orchestration + transport contracts + 
 | Location | Responsibility |
 |:---|:---|
 | `crates/rushwind-script` | Script engine contract: the capability-split trait family (six aggregated capabilities — loader / executor / global / function / module / watch — plus four independent ones: sandbox / runtime-hook / sync / quota), probe methods as the capability detection surface, the `ScriptValue` data bridge, name-keyed factory registry, `EnginePool` / `AutoGrowEnginePool`, `Manager`; the source contract `ScriptSource` / `SignalStream` with local carriers and compositions (memory, file mtime polling, static tree + prefix, dual-strategy multi-source aggregation, TTL-invalidated watch cache, transform chains) |
-| `crates/rushwind-script-wasm` | Wasm engine: module instantiation and `_start` export invocation on wasmi, a pure interpreter; scalar global access and strictly signature-marshaled export-function calls; async host functions honestly refused (no bridge in a synchronous interpreter), remaining capabilities always refused |
-| `crates/rushwind-script-cel` | CEL engine: expression compilation and evaluation on cel-rust, the `ScriptValue` variable bridge, maps flattened into prefixed globals |
+| `crates/rushwind-script-wasm` | Wasm engine: module instantiation and `_start` export invocation on wasmi, a pure interpreter; scalar global access, strictly signature-marshaled export-function calls, flattened modules, reload-on-change, a synchronous execution face with fuel quotas, runtime hooks, and the sandbox probe; async host functions honestly refused (no bridge in a synchronous interpreter) |
+| `crates/rushwind-script-cel` | CEL engine: expression compilation and evaluation on cel-rust, the `ScriptValue` variable bridge, maps flattened into prefixed globals, a synchronous execution face and pre-run hooks |
 | `crates/rushwind-script-lua` | Lua engine: mlua's vendored Lua 5.4, stdlib-whitelist sandbox, host-function registration, instruction-quota hook with true interruption plus post-hoc timeout checks, watch reload |
-| `crates/rushwind-script-javascript` | JavaScript engine: boa on a dedicated actor thread (command channel + one-shot replies, serial execution), global/module/script-function bridging, result-array semantics, post-hoc quota checks |
-| `crates/rushwind-script-starlark` | Starlark engine: module evaluation in starlark-rust's standard dialect, host-environment injection, script-function calls, JSON-serialized value readback, watch re-queueing |
+| `crates/rushwind-script-javascript` | JavaScript engine: boa on a dedicated actor thread (command channel + one-shot replies, serial execution), global/module/script-function bridging, result-array semantics, post-hoc quota checks, a sandbox allow-list over built-in globals (anything unlisted is deleted from the realm) |
+| `crates/rushwind-script-starlark` | Starlark engine: module evaluation in starlark-rust dialects, host-environment injection, script-function calls, JSON-serialized value readback, watch re-queueing, a dialect sandbox (`def`/`lambda`/`load` switches), a synchronous execution face, tick quotas, pre-run hooks |
 | `crates/rushwind-script-config` | Config-source bridge: any config-domain `Source` adapted as a script `ScriptSource` — absence maps to not-found, error taxonomy bridged (NotWatchable→capability unsupported), signal streams passed through |
 
 ### AI and object storage
@@ -303,7 +303,7 @@ The first two sections are the framework (orchestration + transport contracts + 
 
 | Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-bootstrap` | Config-driven assembly: YAML → engines of every domain (storage / registry / authn / authz / broker / cache / circuit breaker / rate limit / lock / vector retrieval / AI / object storage / metrics / config sources / scripting) + HTTP server (route packages, edge middleware stack and CORS, per-subtree authn/authz wrapping, feature-gated health and metrics mounts) + the cron transport, all funneled into a single lifecycle |
+| `crates/rushwind-bootstrap` | Config-driven assembly: YAML → engines of every domain (storage / registry / authn / authz / broker / cache / circuit breaker / rate limit / lock / vector retrieval / workflow / transaction / AI / object storage / metrics / config sources / scripting) + HTTP server (route packages, edge middleware stack and CORS, per-subtree authn/authz wrapping, feature-gated health and metrics mounts) + the cron transport, all funneled into a single lifecycle |
 | `crates/rushwind-testkit` | Cross-adapter conformance suites (lifecycle / storage / password / vector / lock, feature-gated) — any transport or engine must pass the whole suite |
 
 ### Examples

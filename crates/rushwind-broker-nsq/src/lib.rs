@@ -173,6 +173,7 @@ impl Broker for NsqBroker {
             if self.inner.closed.load(Ordering::SeqCst) {
                 return Err(BrokerError::NotConnected);
             }
+            check_name("topic", topic)?;
             // The envelope: payload base64, headers in the map.
             let envelope = json_envelope(&message);
             let body = envelope.into_bytes();
@@ -190,6 +191,8 @@ impl Broker for NsqBroker {
             if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(BrokerError::NotConnected);
             }
+            check_name("topic", topic)?;
+            check_name("channel", &self.inner.options.channel_id);
             let shared = Arc::new(SubscriptionShared {
                 stopped: AtomicBool::new(false),
             });
@@ -676,6 +679,22 @@ fn identify_frame() -> Vec<u8> {
 }
 
 /// `PUB <topic>` with a framed body.
+/// NSQ's commands are line text with space-separated fields, so a
+/// topic or channel carrying whitespace would split into the wrong
+/// fields (or, with a newline, start a second command). The protocol
+/// has no escaping for either — they are refused instead.
+fn check_name(kind: &str, name: &str) -> Result<(), BrokerError> {
+    if name.is_empty() {
+        return Err(BrokerError::Failed(format!("nsq {kind} is empty")));
+    }
+    if name.chars().any(|c| c.is_ascii_whitespace()) {
+        return Err(BrokerError::Failed(format!(
+            "nsq {kind} carries whitespace: {name:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn pub_frame(topic: &str, body: &[u8]) -> Vec<u8> {
     command_with_body(&format!("PUB {topic}"), &[], body)
 }
@@ -802,5 +821,30 @@ async fn expect_ok(socket: &mut TcpStream) -> Result<(), BrokerError> {
             "nsq handshake: {}",
             String::from_utf8_lossy(&payload)
         )));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_name;
+
+    #[test]
+    fn a_plain_name_passes() {
+        assert!(check_name("topic", "orders.created").is_ok());
+        assert!(check_name("topic", "a_b-c:d").is_ok());
+    }
+
+    #[test]
+    fn whitespace_and_newlines_are_refused() {
+        // `PUB my topic` would read as topic `my` plus a stray field.
+        assert!(check_name("topic", "my topic").is_err());
+        // A newline starts a whole second command.
+        assert!(check_name("topic", "a\nSUB b c").is_err());
+        assert!(check_name("channel", "a\tb").is_err());
+    }
+
+    #[test]
+    fn an_empty_name_is_refused() {
+        assert!(check_name("topic", "").is_err());
     }
 }

@@ -234,3 +234,45 @@ async fn probes_offer_the_full_capability_set() {
     assert!(engine.clone().as_sync_executor().is_some());
     assert!(engine.as_quota_controller().is_some());
 }
+
+#[tokio::test]
+async fn a_sandboxed_engine_loses_the_globals_it_did_not_keep() {
+    let engine = factory().expect("engine");
+    engine
+        .clone()
+        .as_sandbox_configurator()
+        .expect("sandbox face")
+        .set_open_libs(&["JSON"]);
+    engine.init().await.expect("init");
+    // The kept global survives; a dropped one is gone.
+    assert_eq!(
+        engine
+            .execute_string("a", "JSON.stringify(1)")
+            .await
+            .expect("kept global runs"),
+        ScriptValue::String("1".to_string())
+    );
+    assert_eq!(
+        engine
+            .execute_string("b", "typeof Math")
+            .await
+            .expect("dropped global is undefined"),
+        ScriptValue::String("undefined".to_string())
+    );
+}
+
+#[tokio::test]
+async fn an_empty_open_lib_list_keeps_every_global() {
+    let engine = factory().expect("engine");
+    let sandbox = engine.clone().as_sandbox_configurator().expect("sandbox face");
+    sandbox.set_open_libs(&["JSON"]);
+    sandbox.set_open_libs(&[]);
+    engine.init().await.expect("init");
+    assert_eq!(
+        engine
+            .execute_string("a", "typeof Math")
+            .await
+            .expect("Math kept"),
+        ScriptValue::String("object".to_string())
+    );
+}

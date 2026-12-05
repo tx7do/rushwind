@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rushwind_broker::{Broker, BrokerError, Event, Message};
+use rushwind_broker::{Broker, BrokerError, Event, Message, Subscriber};
 use rushwind_broker_pulsar::PulsarBroker;
 
 fn address() -> String {
@@ -129,4 +129,51 @@ async fn publish_after_disconnect_fails() {
         matches!(result, Err(BrokerError::NotConnected)),
         "post-disconnect publish must fail with NotConnected, got {result:?}"
     );
+}
+
+/// request-reply over the native `reply_to` property: a responder
+/// subscribes and answers onto the property topic; the call resolves
+/// with the answer payload.
+#[tokio::test]
+async fn request_round_trips_through_the_reply_topic() {
+    let broker = Arc::new(
+        PulsarBroker::connect(&address())
+            .await
+            .expect("broker connects"),
+    );
+    let responder = Arc::clone(&broker);
+    let mut subscriber = broker
+        .subscribe(
+            "probe-pulsar-request",
+            Arc::new(move |event| {
+                let responder = Arc::clone(&responder);
+                Box::pin(async move {
+                    let reply_to = event
+                        .message()
+                        .headers
+                        .get("reply_to")
+                        .cloned()
+                        .expect("the request carries its reply topic");
+                    responder
+                        .publish(&reply_to, Message::from_payload(b"pong".to_vec()))
+                        .await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .expect("responder subscribes");
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        broker.request(
+            "probe-pulsar-request",
+            Message::from_payload(b"ping".to_vec()),
+        ),
+    )
+    .await
+    .expect("the request resolves")
+    .expect("the request succeeds");
+    assert_eq!(answer.payload, b"pong");
+    subscriber.unsubscribe().await.expect("unsubscribe");
 }

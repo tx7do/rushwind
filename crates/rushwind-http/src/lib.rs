@@ -109,6 +109,7 @@ pub use mount::{mount_health, LIVENESS_PATH, READINESS_PATH};
 pub use mount::{mount_metrics, METRICS_PATH};
 pub use recovery::with_recovery;
 pub use request_id::{
-    generate_request_id, with_request_id, with_request_id_generator, RequestId, HEADER_X_REQUEST_ID,
+    generate_request_id, with_request_id, with_request_id_generator, RequestId,
+    HEADER_X_REQUEST_ID, MAX_REQUEST_ID_LEN,
 };
 pub use timeout::with_timeout;

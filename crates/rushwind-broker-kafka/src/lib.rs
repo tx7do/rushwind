@@ -68,8 +68,8 @@ use futures::StreamExt;
 use rushwind_broker::{BoxFuture, Broker, BrokerError, Event, Handler, Message, Subscriber};
 use samsa::prelude::Error as SamsaError;
 use samsa::prelude::{
-    BrokerAddress, BrokerConnection, ClusterMetadata, ConsumerGroupBuilder, Header, ProduceMessage,
-    Producer, ProducerBuilder, TcpConnection,
+    create_topics, BrokerAddress, BrokerConnection, ClusterMetadata, ConsumerGroupBuilder, Header,
+    KafkaCode, ProduceMessage, Producer, ProducerBuilder, TcpConnection,
 };
 use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -154,12 +154,68 @@ fn random_group_id() -> String {
 /// the native id field (upstream mapped Key onto both ID and Key for
 /// the same reason).
 fn to_event(record: samsa::prelude::ConsumeMessage) -> Event {
-    let mut message = Message::from_payload(record.value.to_vec());
+    let mut message = decode_body(&record.value);
     message.key = String::from_utf8_lossy(&record.key).into_owned();
     message.id = message.key.clone();
     message.partition = Some(i64::from(record.partition_index));
     message.offset = Some(record.offset as i64);
     Event::new(record.topic_name, message)
+}
+
+/// The reply-topic prefix request-reply mints per call.
+const REQUEST_REPLY_PREFIX: &str = "rushwind-request-reply-";
+/// The envelope field carrying the reply topic.
+const REPLY_TO_HEADER: &str = "reply_to";
+
+/// Mints a per-call reply suffix (process id + a counter — the topics
+/// only need to be unique among live callers of one process).
+fn next_request_id() -> String {
+    rushwind_broker::request_id()
+}
+
+/// The JSON envelope carrying headers — the fetch path drops record
+/// headers, so a message that *has* headers rides the envelope while a
+/// headerless one keeps the bare-payload wire shape.
+fn encode_body(message: &Message) -> Result<Vec<u8>, BrokerError> {
+    if message.headers.is_empty() {
+        return Ok(message.payload.clone());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "headers": message.headers,
+        "payload": message.payload,
+    }))
+    .map_err(|e| BrokerError::Failed(format!("kafka envelope: {e}")))
+}
+
+/// Decodes a delivered body: an envelope restores the headers and the
+/// raw payload, anything else is a bare payload.
+fn decode_body(body: &[u8]) -> Message {
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let Some(object) = parsed.as_ref().and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let Some(headers) = object.get("headers").and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let mut message = Message::from_payload(
+        object
+            .get("payload")
+            .and_then(|value| value.as_array())
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .filter_map(|byte| byte.as_u64())
+                    .map(|byte| byte as u8)
+                    .collect::<Vec<u8>>()
+            })
+            .unwrap_or_default(),
+    );
+    for (key, value) in headers {
+        if let Some(text) = value.as_str() {
+            message.headers.insert(key.clone(), text.to_string());
+        }
+    }
+    message
 }
 
 struct Inner {
@@ -230,6 +286,48 @@ impl KafkaBroker {
     /// metadata for the topic on first use. The frozen list means
     /// a mid-run partition expansion goes unnoticed — the
     /// divergence noted on the crate docs.
+    /// Creates a single-partition topic if it does not exist, then
+    /// waits for its leader to appear — a fresh topic is unusable
+    /// until election completes.
+    async fn ensure_topic(&self, topic: &str) -> Result<(), BrokerError> {
+        let mut metadata = ClusterMetadata::<TcpConnection>::new(
+            self.inner.addrs.clone(),
+            CORRELATION_ID,
+            CLIENT_ID.to_string(),
+            vec![],
+        )
+        .await
+        .map_err(kafka_err)?;
+        let controller = metadata.controller_id;
+        if let Some(conn) = metadata.broker_connections.remove(&controller) {
+            let response = create_topics(
+                conn,
+                CORRELATION_ID,
+                CLIENT_ID,
+                HashMap::from([(topic, 1)]),
+            )
+            .await
+            .map_err(kafka_err)?;
+            for created in &response.topics {
+                if !matches!(created.error_code, KafkaCode::None | KafkaCode::TopicAlreadyExists) {
+                    return Err(BrokerError::Failed(format!(
+                        "kafka create reply topic: {:?}",
+                        created.error_code
+                    )));
+                }
+            }
+        }
+        for _ in 0..60 {
+            if self.partition_state(topic).await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        Err(BrokerError::Failed(
+            "kafka request: the reply topic never became usable".to_string(),
+        ))
+    }
+
     async fn partition_state(&self, topic: &str) -> Result<Arc<PartitionState>, BrokerError> {
         if let Some(state) = self.inner.partitions.lock().await.get(topic) {
             return Ok(Arc::clone(state));
@@ -357,6 +455,7 @@ impl Broker for KafkaBroker {
             // least-loaded-by-bytes.
             let choice = state.least_loaded();
             state.bytes[choice].fetch_add(message.payload.len() as u64, Ordering::Relaxed);
+            let body = encode_body(&message)?;
             let record = ProduceMessage {
                 topic: topic.to_string(),
                 partition_id: state.partitions[choice],
@@ -365,7 +464,7 @@ impl Broker for KafkaBroker {
                 } else {
                     Some(samsa::prelude::bytes::Bytes::from(message.key))
                 },
-                value: Some(samsa::prelude::bytes::Bytes::from(message.payload)),
+                value: Some(samsa::prelude::bytes::Bytes::from(body)),
                 headers: message
                     .headers
                     .into_iter()
@@ -379,6 +478,54 @@ impl Broker for KafkaBroker {
                 .await
                 .map_err(|_| BrokerError::NotConnected)?;
             Ok(())
+        })
+    }
+
+    /// Request-reply over a per-call reply topic: Kafka has no
+    /// reply-to field (and the fetch path drops record headers), so
+    /// the reply topic rides a `reply_to` envelope field and the
+    /// responder publishes onto it. The temporary subscription — its
+    /// own consumer group — is torn down on every exit.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
+            // A fresh reply topic needs creating (and its leader
+            // electing) before a consumer can join it.
+            self.ensure_topic(&reply_topic).await?;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+            let sender = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+            let mut subscriber = self
+                .subscribe(
+                    &reply_topic,
+                    Arc::new(move |event| {
+                        let sender = Arc::clone(&sender);
+                        Box::pin(async move {
+                            if let Some(tx) = sender.lock().await.take() {
+                                let _ = tx.send(event.message().clone());
+                            }
+                            Ok(())
+                        })
+                    }),
+                )
+                .await?;
+
+            let outcome = async {
+                let mut request = message;
+                request
+                    .headers
+                    .insert(REPLY_TO_HEADER.to_string(), reply_topic.clone());
+                self.publish(topic, request).await?;
+                rx.recv().await.ok_or_else(|| {
+                    BrokerError::Failed("kafka request: the reply subscription ended".to_string())
+                })
+            }
+            .await;
+            let _ = subscriber.unsubscribe().await;
+            outcome
         })
     }
 

@@ -43,7 +43,7 @@ use scylla::client::session_builder::SessionBuilder;
 
 use rushwind_storage::{
     AuditAction, AuditEntry, FieldMask, FilterExpr, ListQuery, Page, Paging, QueryCtx, Record,
-    RepoFuture, Repository, Schema, StorageError, TenancyDecision, Value, Viewer,
+    RecursiveCte, RepoFuture, Repository, Schema, StorageError, TenancyDecision, Value, Viewer,
 };
 
 /// The partition-key bucket value every row lives under.
@@ -240,7 +240,15 @@ impl CassandraRepo {
                     // JSON columns store their canonical text — parse
                     // it back into the contract's kinds.
                     rushwind_storage::ColumnKind::Json => json_text_to_value(text),
-                    _ => Value::Bool(text != "false"),
+                    rushwind_storage::ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
+                    rushwind_storage::ColumnKind::Int => Value::Int(
+                        text.parse()
+                            .map_err(|_| StorageError::Backend(format!("int64 from {text:?}")))?,
+                    ),
+                    rushwind_storage::ColumnKind::Real => Value::Real(
+                        text.parse()
+                            .map_err(|_| StorageError::Backend(format!("float from {text:?}")))?,
+                    ),
                 },
                 Some(_) => {
                     return Err(StorageError::Backend(format!(
@@ -372,6 +380,44 @@ impl CassandraRepo {
             }
             None => Ok(None),
         }
+    }
+
+    /// CQL has no recursive CTE, so the whole bucket comes back and the
+    /// walk runs in memory — the same shape the influxdb engine uses.
+    async fn descendants_async(
+        &self,
+        ctx: &QueryCtx,
+        parent_column: &str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> Result<Vec<(Record, u32)>, StorageError> {
+        let tenant = self.tenant_rule(ctx)?;
+        let rows = self.fetch_bucket().await?;
+        Ok(walk_descendants(
+            &rows,
+            &self.schema.primary_key,
+            parent_column,
+            root,
+            max_depth,
+            |row| visible(&tenant, ctx, row),
+        )?)
+    }
+
+    async fn ancestors_async(
+        &self,
+        ctx: &QueryCtx,
+        parent_column: &str,
+        id: i64,
+    ) -> Result<Vec<Record>, StorageError> {
+        let tenant = self.tenant_rule(ctx)?;
+        let rows = self.fetch_bucket().await?;
+        Ok(walk_ancestors(
+            &rows,
+            &self.schema.primary_key,
+            parent_column,
+            id,
+            |row| visible(&tenant, ctx, row),
+        )?)
     }
 
     async fn list_async(
@@ -531,6 +577,34 @@ impl CassandraRepo {
                     .unwrap_or(true)
         });
         Ok(rows.len() as u64)
+    }
+
+    /// Same filter pass as `count`, but stops at the first visible row.
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let tenant = self.tenant_rule(ctx)?;
+        let rows = self.fetch_bucket().await?;
+        Ok(rows.iter().any(|row| {
+            if !tenant.matches(row) {
+                return false;
+            }
+            let in_scope = match ctx.viewer.scope(Viewer::OWNER_COLUMN, Viewer::UNIT_COLUMN) {
+                rushwind_storage::Scope::Deny => false,
+                rushwind_storage::Scope::Unrestricted => true,
+                rushwind_storage::Scope::Scoped(scope) => scope.matches(row),
+            };
+            in_scope
+                && filter
+                    .as_ref()
+                    .map(|filter| filter.matches(row))
+                    .unwrap_or(true)
+        }))
     }
 
     /// `max(pk) + 1` over the bucket — Cassandra has no identity columns.
@@ -815,9 +889,34 @@ impl CassandraRepo {
     }
 }
 
+impl RecursiveCte for CassandraRepo {
+    fn descendants<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> RepoFuture<'a, Vec<(Record, u32)>> {
+        Box::pin(self.descendants_async(ctx, parent_column, root, max_depth))
+    }
+
+    fn ancestors<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        id: i64,
+    ) -> RepoFuture<'a, Vec<Record>> {
+        Box::pin(self.ancestors_async(ctx, parent_column, id))
+    }
+}
+
 impl Repository for CassandraRepo {
     fn schema(&self) -> &Schema {
         &self.schema
+    }
+
+    fn recursive_cte(&self) -> Option<&dyn RecursiveCte> {
+        Some(self)
     }
 
     fn get(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, Option<Record>> {
@@ -830,6 +929,10 @@ impl Repository for CassandraRepo {
 
     fn count(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, u64> {
         Box::pin(async move { self.count_async(&ctx, filter).await })
+    }
+
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
     }
 
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
@@ -846,6 +949,17 @@ impl Repository for CassandraRepo {
 
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.upsert_async(&ctx, row).await })
+    }
+
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert_async(&ctx, row).await?);
+            }
+            self.audit(&ctx, AuditAction::BatchUpsert, None);
+            Ok(stored)
+        })
     }
 
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {
@@ -901,5 +1015,211 @@ fn json_element(value: &serde_json::Value) -> Value {
         serde_json::Value::String(s) => Value::Text(s.clone()),
         serde_json::Value::Array(items) => Value::Array(items.iter().map(json_element).collect()),
         serde_json::Value::Object(_) => Value::Json(value.to_string()),
+    }
+}
+
+/// The row's parent key, if it has one.
+fn parent_key(row: &Record, column: &str) -> Option<i64> {
+    row.get(column).and_then(Value::as_i64)
+}
+
+/// A parent cycle in `parent_column`.
+fn cycle(parent_column: &str) -> StorageError {
+    StorageError::InvalidQuery(format!("cycle in the {parent_column:?} hierarchy"))
+}
+
+/// Whether the row is inside the tenant and the viewer's scope.
+fn visible(tenant: &TenantRule, ctx: &QueryCtx, row: &Record) -> bool {
+    if !tenant.matches(row) {
+        return false;
+    }
+    match ctx.viewer.scope(Viewer::OWNER_COLUMN, Viewer::UNIT_COLUMN) {
+        rushwind_storage::Scope::Deny => false,
+        rushwind_storage::Scope::Unrestricted => true,
+        rushwind_storage::Scope::Scoped(filter) => filter.matches(row),
+    }
+}
+
+/// Breadth-first subtree below `root`, root excluded: `(row, depth)`
+/// ordered depth-then-key. Invisible rows are skipped in the output but
+/// still walked through.
+fn walk_descendants(
+    rows: &[Record],
+    key_column: &str,
+    parent_column: &str,
+    root: i64,
+    max_depth: Option<u32>,
+    visible: impl Fn(&Record) -> bool,
+) -> Result<Vec<(Record, u32)>, StorageError> {
+    let mut children: std::collections::BTreeMap<i64, Vec<&Record>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        if let Some(parent) = parent_key(row, parent_column) {
+            children.entry(parent).or_default().push(row);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::from([root]);
+    let mut frontier = vec![root];
+    let mut depth = 0u32;
+    while !frontier.is_empty() {
+        depth += 1;
+        if max_depth.is_some_and(|cap| depth > cap) {
+            break;
+        }
+        let mut next = Vec::new();
+        for parent in frontier {
+            for row in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
+                let Some(key) = row.get(key_column).and_then(Value::as_i64) else {
+                    continue;
+                };
+                if !seen.insert(key) {
+                    return Err(cycle(parent_column));
+                }
+                if visible(row) {
+                    out.push(((*row).clone(), depth));
+                }
+                next.push(key);
+            }
+        }
+        next.sort_unstable();
+        frontier = next;
+    }
+    Ok(out)
+}
+
+/// The ancestor chain above `id`, `id` excluded, root first. A
+/// dangling parent ends the chain like a root.
+fn walk_ancestors(
+    rows: &[Record],
+    key_column: &str,
+    parent_column: &str,
+    id: i64,
+    visible: impl Fn(&Record) -> bool,
+) -> Result<Vec<Record>, StorageError> {
+    let by_key: std::collections::BTreeMap<i64, &Record> = rows
+        .iter()
+        .filter_map(|row| Some((row.get(key_column).and_then(Value::as_i64)?, row)))
+        .collect();
+
+    let mut chain = Vec::new();
+    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::from([id]);
+    let mut current = id;
+    while let Some(row) = by_key.get(&current) {
+        let Some(parent) = parent_key(row, parent_column) else {
+            break;
+        };
+        let Some(parent_row) = by_key.get(&parent) else {
+            break;
+        };
+        if !seen.insert(parent) {
+            return Err(cycle(parent_column));
+        }
+        if visible(parent_row) {
+            chain.push((*parent_row).clone());
+        }
+        current = parent;
+    }
+    chain.reverse();
+    Ok(chain)
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::{walk_ancestors, walk_descendants};
+    use rushwind_storage::{Record, Value};
+
+    fn row(id: i64, parent: Option<i64>) -> Record {
+        let mut record = Record::new();
+        record.insert("id", Value::Int(id));
+        record.insert("parent_id", parent.map(Value::Int).unwrap_or(Value::Null));
+        record
+    }
+
+    fn keys(rows: &[(Record, u32)]) -> Vec<(i64, u32)> {
+        rows.iter()
+            .map(|(r, d)| (r.get("id").and_then(Value::as_i64).expect("id"), *d))
+            .collect()
+    }
+
+    fn tree() -> Vec<Record> {
+        vec![
+            row(1, None),
+            row(2, Some(1)),
+            row(3, Some(1)),
+            row(4, Some(2)),
+            row(5, Some(4)),
+        ]
+    }
+
+    #[test]
+    fn descendants_are_breadth_first_and_key_ordered() {
+        let out = walk_descendants(&tree(), "id", "parent_id", 1, None, |_| true).expect("walk");
+        assert_eq!(keys(&out), vec![(2, 1), (3, 1), (4, 2), (5, 3)]);
+    }
+
+    #[test]
+    fn max_depth_bounds_the_walk() {
+        let out = walk_descendants(&tree(), "id", "parent_id", 1, Some(1), |_| true).expect("walk");
+        assert_eq!(keys(&out), vec![(2, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn a_zero_max_depth_yields_nothing() {
+        let out = walk_descendants(&tree(), "id", "parent_id", 1, Some(0), |_| true).expect("walk");
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn invisible_rows_are_skipped_but_walked_through() {
+        let out = walk_descendants(&tree(), "id", "parent_id", 1, None, |row| {
+            row.get("id").and_then(Value::as_i64) != Some(2)
+        })
+        .expect("walk");
+        assert_eq!(keys(&out), vec![(3, 1), (4, 2), (5, 3)]);
+    }
+
+    #[test]
+    fn a_cycle_is_reported() {
+        let rows = vec![row(1, Some(2)), row(2, Some(1))];
+        let error = walk_descendants(&rows, "id", "parent_id", 1, None, |_| true).expect_err("cycle");
+        assert!(format!("{error}").contains("cycle"), "{error:?}");
+    }
+
+    #[test]
+    fn ancestors_come_root_first_and_exclude_the_row() {
+        let out = walk_ancestors(&tree(), "id", "parent_id", 5, |_| true).expect("walk");
+        let ids: Vec<_> = out.iter().map(|r| r.get("id").and_then(Value::as_i64)).collect();
+        assert_eq!(ids, vec![Some(1), Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn a_dangling_parent_ends_the_chain() {
+        let rows = vec![row(7, Some(99))];
+        let out = walk_ancestors(&rows, "id", "parent_id", 7, |_| true).expect("walk");
+        assert!(out.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn textual_booleans_parse_in_every_case() {
+        for text in ["true", "TRUE", "True", "1", "yes", "on", " 1 "] {
+            assert_eq!(rushwind_storage::parse_bool(text), Some(true), "{text}");
+        }
+        for text in ["false", "FALSE", "0", "no", "off", " 0 "] {
+            assert_eq!(rushwind_storage::parse_bool(text), Some(false), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_non_boolean_text_is_a_backend_fault() {
+        // The old `text != "false"` read every one of these as `true`.
+        for text in ["maybe", "2", "", "falsch"] {
+            assert_eq!(rushwind_storage::parse_bool(text), None, "{text}");
+        }
     }
 }

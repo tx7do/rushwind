@@ -290,16 +290,17 @@ async fn run_reload(task: ReloadTask) {
         handles,
         mut stop,
     } = task;
-    let mut last = mtime_of(&path);
+    // The watched state is the file's *content*, not its mtime: a
+    // rewrite can land on the same timestamp as the previous save (a
+    // coarse or busy filesystem, two quick saves), and an mtime-only
+    // check would then skip it and never look again. Reading the file
+    // each tick also means an atomic-replace that keeps the mtime is
+    // still noticed.
+    let mut last: Option<String> = std::fs::read_to_string(&path).ok();
     loop {
         tokio::select! {
             _ = stop.changed() => break,
             _ = tokio::time::sleep(interval) => {
-                let mtime = mtime_of(&path);
-                if mtime.is_none() || mtime == last {
-                    continue;
-                }
-                last = mtime;
                 let text = match std::fs::read_to_string(&path) {
                     Ok(text) => text,
                     Err(error) => {
@@ -307,6 +308,10 @@ async fn run_reload(task: ReloadTask) {
                         continue;
                     }
                 };
+                if last.as_deref() == Some(text.as_str()) {
+                    continue;
+                }
+                last = Some(text.clone());
                 let config = match LoggingConfig::from_optional_yaml(Some(&text)) {
                     Ok(config) => config,
                     Err(error) => {
@@ -358,11 +363,6 @@ fn reload_filters(kinds: &[String], config: &LoggingConfig) -> Option<Vec<SinkFi
     )
 }
 
-fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-}
 #[cfg(test)]
 mod tests {
     use super::*;

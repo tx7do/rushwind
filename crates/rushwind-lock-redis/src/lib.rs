@@ -124,7 +124,10 @@ impl RedisLockManager {
                 "a lock always carries a positive ttl".to_string(),
             ));
         }
-        Ok(ttl.as_millis() as u64)
+        // `PX` has no sub-millisecond resolution and `PX 0` means
+        // "already expired", so round a sub-millisecond TTL up to 1ms
+        // instead of truncating the lock's life away.
+        Ok(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1))
     }
 }
 
@@ -195,5 +198,33 @@ impl LockManager for RedisLockManager {
         // The connection manager stays open — it is shared infrastructure,
         // not this manager's to drop (same stance as the cache engine).
         Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RedisLockManager;
+    use rushwind_lock::LockError;
+    use std::time::Duration;
+
+    #[test]
+    fn a_sub_millisecond_ttl_rounds_up_to_one() {
+        // `PX 0` would expire the lock immediately.
+        assert_eq!(
+            RedisLockManager::check_ttl(Duration::from_micros(1)).expect("accepted"),
+            1
+        );
+        assert_eq!(
+            RedisLockManager::check_ttl(Duration::from_millis(1500)).expect("accepted"),
+            1500
+        );
+    }
+
+    #[test]
+    fn a_zero_ttl_is_refused() {
+        assert!(matches!(
+            RedisLockManager::check_ttl(Duration::ZERO),
+            Err(LockError::InvalidTtl(_))
+        ));
     }
 }

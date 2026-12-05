@@ -86,7 +86,14 @@ struct WorkerState {
 
 impl ArgoWorkflowEngine {
     /// Builds the engine; fails when the server is unset.
-    pub fn new(options: ArgoOptions) -> Result<Self, WorkflowError> {
+    pub fn new(mut options: ArgoOptions) -> Result<Self, WorkflowError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.server.trim().is_empty() {
             return Err(WorkflowError::InvalidQuery(
                 "argo: server unset".to_string(),
@@ -337,14 +344,29 @@ impl WorkflowWorker for ArgoWorkflowWorker {
                     .poll_interval
                     .lock()
                     .expect("poll interval poisoned");
+                // A submitted workflow is not necessarily readable on the
+                // very next request: the server may lag behind its own
+                // accept. A `NotFound` therefore only ends the run after
+                // it persists for a run of ticks — otherwise a fast
+                // submit followed by a slow read gives up on a workflow
+                // that is running fine.
+                let mut missing = 0u32;
                 loop {
                     if self.engine.worker.stopped.load(Ordering::SeqCst) {
                         let _ = WorkflowClient::cancel(&*self.engine, &handle).await;
                         return Err(WorkflowError::Cancelled);
                     }
-                    let status = WorkflowClient::status(&*self.engine, &handle).await?;
-                    if is_terminal(status.phase) {
-                        return Ok(status);
+                    match WorkflowClient::status(&*self.engine, &handle).await {
+                        Ok(status) => {
+                            missing = 0;
+                            if is_terminal(status.phase) {
+                                return Ok(status);
+                            }
+                        }
+                        Err(WorkflowError::NotFound) if missing < MISSING_TICKS => {
+                            missing += 1;
+                        }
+                        Err(error) => return Err(error),
                     }
                     tokio::time::sleep(interval).await;
                 }
@@ -364,6 +386,11 @@ impl WorkflowWorker for ArgoWorkflowWorker {
         self.engine.worker.runs.load(Ordering::SeqCst) > 0
     }
 }
+
+/// How many consecutive `NotFound` reads a run tolerates before giving
+/// up: enough to ride out a server lagging behind its own accept, few
+/// enough that a genuinely vanished workflow still ends the run.
+const MISSING_TICKS: u32 = 10;
 
 /// Whether a phase ends a run loop.
 fn is_terminal(phase: Phase) -> bool {

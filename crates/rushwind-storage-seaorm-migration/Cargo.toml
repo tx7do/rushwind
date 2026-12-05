@@ -13,3 +13,6 @@ workspace = true
 [dependencies]
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

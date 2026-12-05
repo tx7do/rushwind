@@ -126,10 +126,16 @@ impl BbrLimiter {
         let config = Config {
             cpu_threshold: options.cpu_threshold,
             window: options.window,
-            bucket_count: options.bucket_count,
+            // A zero bucket count would divide by zero and leave an
+            // empty ring (the index math also takes `% count`), so it
+            // normalizes to one bucket.
+            bucket_count: options.bucket_count.max(1),
             min_qps: options.min_qps,
         };
-        let bucket_duration = config.window / config.bucket_count as u32;
+        // A window shorter than the bucket count truncates the bucket
+        // duration to zero, which the index math also divides by —
+        // one nanosecond is the floor.
+        let bucket_duration = (config.window / config.bucket_count as u32).max(Duration::from_nanos(1));
         let now = clock();
         Self {
             state: Mutex::new(State {

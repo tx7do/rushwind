@@ -390,6 +390,22 @@ pub(crate) fn count_sql(
     })
 }
 
+/// The matching-row existence probe: `SELECT 1 ... LIMIT 1` so the
+/// engine stops at the first match.
+pub(crate) fn exists_sql(
+    schema: &Schema,
+    where_clause: Option<&str>,
+) -> Result<String, StorageError> {
+    Ok(match where_clause {
+        Some(where_clause) => format!(
+            "SELECT 1 FROM {} WHERE {} LIMIT 1",
+            identifier(&schema.table),
+            where_clause
+        ),
+        None => format!("SELECT 1 FROM {} LIMIT 1", identifier(&schema.table)),
+    })
+}
+
 use rushwind_storage::Record;
 
 // ---- the JSON faces -----------------------------------------------------

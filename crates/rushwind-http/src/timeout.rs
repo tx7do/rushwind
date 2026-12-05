@@ -16,6 +16,12 @@ use crate::error::{HttpError, REASON_DEADLINE_EXCEEDED};
 
 /// Wraps the router with the timeout middleware. `budget` bounds each
 /// request's downstream execution.
+///
+/// A zero budget is not rejected: any request that has to await answers
+/// `504` immediately (one that completes inside the first poll still
+/// succeeds). That is usually a configuration mistake rather than an
+/// intent, so callers assembling from user config should check
+/// `budget.is_zero()` themselves.
 pub fn with_timeout(router: axum::Router, budget: Duration) -> axum::Router {
     router.layer(axum::middleware::from_fn(
         move |req: Request, next: Next| {

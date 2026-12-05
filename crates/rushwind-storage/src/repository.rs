@@ -64,6 +64,9 @@ impl ListQuery {
             filter.validate(schema)?;
         }
         self.sort.validate(schema)?;
+        if let Some(mask) = &self.mask {
+            mask.validate(schema)?;
+        }
         // Token paging streams by primary key; an explicit sort would be
         // silently ignored, so it is rejected instead.
         if matches!(self.paging, Paging::Token { .. }) && !self.sort.is_default() {
@@ -136,6 +139,25 @@ pub trait Repository: Send + Sync {
     /// Inserts the row, or — when a row with the same primary key is
     /// visible in scope — updates it, returning the stored row.
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record>;
+
+    /// Upserts many rows atomically and returns the stored rows in
+    /// input order: every row lands or none does.
+    ///
+    /// The default loops [`Repository::upsert`] row by row. That is
+    /// correct but N round trips — engines with a native bulk
+    /// statement override it. The loop is **not** transactional by
+    /// itself; a failure part-way leaves the earlier rows in place, so
+    /// an engine whose override cannot promise atomicity must say so
+    /// (the shared suite pins the atomic engines only).
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert(ctx.clone(), row).await?);
+            }
+            Ok(stored)
+        })
+    }
 
     /// Deletes one row by primary key; missing or out-of-scope rows yield
     /// [`StorageError::NotFound`].

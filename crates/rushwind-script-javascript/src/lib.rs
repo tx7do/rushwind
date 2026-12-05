@@ -50,7 +50,7 @@
 //! |:---|:---|
 //! | loader / executor / globals / modules / watch / runtime hooks / sync+quota (post-hoc) / lifecycle | implemented |
 //! | host functions (`register_function`) | rejected — boa needs unsafe for capturing closures |
-//! | sandbox | not offered |
+//! | sandbox | offered — the allow-list names built-in globals to keep; everything else is deleted from the realm at init |
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -66,8 +66,8 @@ use tokio::task::AbortHandle;
 
 use rushwind_script::{
     register_factory, BoxFuture, GlobalAccessor, Quota, QuotaController, RuntimeHook,
-    RuntimeHookRegistrar, ScriptEngine, ScriptError, ScriptExecutor, ScriptLoader, ScriptValue,
-    ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
+    RuntimeHookRegistrar, SandboxConfigurator, ScriptEngine, ScriptError, ScriptExecutor,
+    ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
 };
 
 /// The registry name.
@@ -122,6 +122,8 @@ pub struct JsEngine {
     hooks: Mutex<Vec<RuntimeHook>>,
     quota: Mutex<Quota>,
     watchers: Mutex<HashMap<String, AbortHandle>>,
+    /// Built-in globals the sandbox keeps; `None` keeps all of them.
+    open_libs: Mutex<Option<Vec<String>>>,
     weak: Mutex<Weak<Self>>,
     last_error: Mutex<Option<ScriptError>>,
 }
@@ -140,6 +142,7 @@ impl JsEngine {
             hooks: Mutex::new(Vec::new()),
             quota: Mutex::new(Quota::default()),
             watchers: Mutex::new(HashMap::new()),
+            open_libs: Mutex::new(None),
             weak: Mutex::new(Weak::new()),
             last_error: Mutex::new(None),
         }
@@ -289,7 +292,12 @@ impl ScriptEngine for JsEngine {
                     ));
                 }
                 *initialized = true;
-                let worker = std::thread::spawn(move || worker_loop(receiver));
+                let open_libs = self
+                    .open_libs
+                    .lock()
+                    .expect("js engine open-lib lock")
+                    .clone();
+                let worker = std::thread::spawn(move || worker_loop(receiver, open_libs));
                 *self.sender.lock().expect("js engine sender lock") = Some(sender);
                 worker
             };
@@ -379,6 +387,10 @@ impl ScriptEngine for JsEngine {
         Some(self)
     }
 
+    fn as_sandbox_configurator(self: Arc<Self>) -> Option<Arc<dyn SandboxConfigurator>> {
+        Some(self)
+    }
+
     fn as_runtime_hook_registrar(self: Arc<Self>) -> Option<Arc<dyn RuntimeHookRegistrar>> {
         Some(self)
     }
@@ -389,6 +401,71 @@ impl ScriptEngine for JsEngine {
 
     fn as_quota_controller(self: Arc<Self>) -> Option<Arc<dyn QuotaController>> {
         Some(self)
+    }
+}
+
+impl SandboxConfigurator for JsEngine {
+    /// Narrows the built-in globals the worker's realm keeps. The list
+    /// is consumed when the worker thread builds its context inside
+    /// init, so it must be set first; an empty list keeps everything.
+    /// Anything not named is deleted from the global object, so a
+    /// script cannot reach it.
+    fn set_open_libs(&self, libs: &[&str]) {
+        *self.open_libs.lock().expect("js engine open-lib lock") = if libs.is_empty() {
+            None
+        } else {
+            Some(libs.iter().map(|lib| (*lib).to_string()).collect())
+        };
+        self.clear_last_error();
+    }
+}
+
+/// The sandbox: deleting built-in globals the allow-list did not keep.
+mod sandbox {
+    use super::*;
+
+    /// The built-in globals a script can reach and the sandbox can
+    /// take away. The allow-list speaks these same names.
+    const REMOVABLE: &[&str] = &[
+        "eval",
+        "Function",
+        "console",
+        "Math",
+        "JSON",
+        "Date",
+        "RegExp",
+        "Proxy",
+        "Reflect",
+        "Promise",
+        "Symbol",
+        "Map",
+        "Set",
+        "WeakMap",
+        "WeakSet",
+        "ArrayBuffer",
+        "DataView",
+        "TextEncoder",
+        "TextDecoder",
+        "URL",
+        "structuredClone",
+        "queueMicrotask",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Intl",
+        "BigInt",
+    ];
+
+    /// Deletes every removable global the allow-list did not keep.
+    pub fn narrow_globals(context: &mut Context, keep: &[String]) {
+        let global = context.global_object();
+        for name in REMOVABLE {
+            if keep.iter().any(|k| k == name) {
+                continue;
+            }
+            let _ = global.delete_property_or_throw(JsString::from(*name), context);
+        }
     }
 }
 
@@ -453,8 +530,11 @@ mod bridge {
 
 /// The worker loop: owns the [`Context`] and answers commands until
 /// dropped.
-fn worker_loop(mut receiver: mpsc::UnboundedReceiver<Command>) {
+fn worker_loop(mut receiver: mpsc::UnboundedReceiver<Command>, open_libs: Option<Vec<String>>) {
     let mut context = Context::default();
+    if let Some(keep) = &open_libs {
+        sandbox::narrow_globals(&mut context, keep);
+    }
     loop {
         let Some(command) = receiver.blocking_recv() else {
             break;

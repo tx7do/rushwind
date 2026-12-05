@@ -152,3 +152,16 @@ fn stamp_wins_over_a_forged_payload_and_pass_keeps_it() {
     pass.stamp(&mut addressed);
     assert_eq!(addressed.get(Viewer::TENANT_COLUMN), Some(&Value::Int(6)));
 }
+
+#[test]
+fn textual_booleans_parse_in_every_case() {
+    for text in ["true", "TRUE", "1", "yes", "on"] {
+        assert_eq!(rushwind_storage::parse_bool(text), Some(true), "{text}");
+    }
+    for text in ["false", "FALSE", "0", "no", "off"] {
+        assert_eq!(rushwind_storage::parse_bool(text), Some(false), "{text}");
+    }
+    for text in ["maybe", "2", "", "falsch"] {
+        assert_eq!(rushwind_storage::parse_bool(text), None, "{text}");
+    }
+}

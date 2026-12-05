@@ -115,3 +115,42 @@ async fn publish_without_connect_fails() {
         "unconnected publish must fail with NotConnected, got {result:?}"
     );
 }
+
+/// request-reply over a per-call reply destination carried in the
+/// `reply_to` header (the header rides the engine's JSON envelope).
+#[tokio::test]
+async fn request_round_trips_through_the_reply_header() {
+    let broker = std::sync::Arc::new(broker().await);
+    let responder = std::sync::Arc::clone(&broker);
+    let mut subscriber = broker
+        .subscribe(
+            "probe-request",
+            std::sync::Arc::new(move |event| {
+                let responder = std::sync::Arc::clone(&responder);
+                Box::pin(async move {
+                    let reply_to = event
+                        .message()
+                        .headers
+                        .get("reply_to")
+                        .cloned()
+                        .expect("the request carries its reply destination");
+                    responder
+                        .publish(&reply_to, Message::from_payload(b"pong".to_vec()))
+                        .await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .expect("responder subscribes");
+
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        broker.request("probe-request", Message::from_payload(b"ping".to_vec())),
+    )
+    .await
+    .expect("the request resolves")
+    .expect("the request succeeds");
+    assert_eq!(answer.payload, b"pong");
+    subscriber.unsubscribe().await.expect("unsubscribe");
+}

@@ -183,3 +183,19 @@ async fn watch_pushes_on_release_changes() {
         .expect("stream open");
     assert_eq!(second, br#"{"feature-x":"on"}"#.to_vec());
 }
+
+/// A zero poll gap is refused at construction instead of spinning.
+#[test]
+fn a_zero_poll_gap_is_refused() {
+    let result = ApolloSource::new(ApolloOptions {
+        server: "http://127.0.0.1:1".to_string(),
+        app_id: "app".to_string(),
+        poll_gap: Duration::ZERO,
+        ..ApolloOptions::default()
+    });
+    let err = match result {
+        Ok(_) => panic!("zero gap must refuse"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("poll_gap"));
+}

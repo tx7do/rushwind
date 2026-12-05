@@ -60,7 +60,12 @@ impl SreBreaker {
 
     /// Builds an SRE breaker with explicit options.
     pub fn with_options(options: SreOptions) -> Self {
-        let bucket_duration = options.window / options.bucket_count as u32;
+        // A zero bucket count would divide by zero and leave an empty
+        // bucket ring, so it normalizes to one bucket here — an
+        // explicitly configured `0` behaves like the degenerate window
+        // it describes rather than panicking.
+        let bucket_count = options.bucket_count.max(1);
+        let bucket_duration = options.window / bucket_count as u32;
         Self {
             state: Mutex::new(SreState {
                 buckets: vec![
@@ -68,7 +73,7 @@ impl SreBreaker {
                         requests: 0,
                         errors: 0,
                     };
-                    options.bucket_count
+                    bucket_count
                 ],
                 last_rotate: Instant::now(),
                 closed: false,

@@ -22,8 +22,8 @@ use std::sync::Mutex;
 
 use rushwind_storage::{
     AuditAction, AuditEntry, FieldMask, FilterExpr, FilterNode, ListQuery, Page, Paging, QueryCtx,
-    Record, RepoFuture, Repository, Schema, Scope, Sort, SortDir, StorageError, TenancyDecision,
-    Value, Viewer,
+    Record, RecursiveCte, RepoFuture, Repository, Schema, Scope, Sort, SortDir, StorageError,
+    TenancyDecision, Value, Viewer,
 };
 
 /// A [`Repository`] keeping rows in process memory.
@@ -182,9 +182,147 @@ impl MemoryRepo {
     }
 }
 
+impl MemoryRepo {
+    /// The primary key of `row`, read through the schema's key column.
+    fn key_of(&self, row: &Record) -> Option<i64> {
+        row.get(self.schema.primary_key.as_str()).and_then(Value::as_i64)
+    }
+
+    /// The parent key of `row`, `None` for a root (absent or null).
+    fn parent_of(&self, row: &Record, parent_column: &str) -> Option<i64> {
+        row.get(parent_column).and_then(Value::as_i64)
+    }
+
+    fn descendants_sync(
+        &self,
+        ctx: QueryCtx,
+        parent_column: &str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> Result<Vec<(Record, u32)>, StorageError> {
+        let tenant = self.tenant_rule(&ctx)?;
+        let table = self.lock();
+
+        // Children of one parent, in primary-key order — the breadth-first
+        // walk the composition path produces.
+        let mut children: BTreeMap<i64, Vec<&Record>> = BTreeMap::new();
+        for row in table.rows.values() {
+            if let Some(parent) = self.parent_of(row, parent_column) {
+                children.entry(parent).or_default().push(row);
+            }
+        }
+
+        let mut out: Vec<(Record, u32)> = Vec::new();
+        let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        seen.insert(root);
+        let mut frontier: Vec<i64> = vec![root];
+        let mut depth = 0u32;
+
+        while !frontier.is_empty() {
+            depth += 1;
+            if max_depth.is_some_and(|cap| depth > cap) {
+                break;
+            }
+            let mut next: Vec<i64> = Vec::new();
+            // The frontier is already in primary-key order; each level's
+            // children therefore come out in `(depth, key)` order.
+            for parent in frontier {
+                for row in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
+                    let Some(key) = self.key_of(row) else { continue };
+                    // A key seen before closes a cycle: the row is
+                    // already reported at a shallower depth.
+                    if !seen.insert(key) {
+                        return Err(cycle_error(parent_column));
+                    }
+                    if self.visible(&ctx, &tenant, None, row) {
+                        out.push(((*row).clone(), depth));
+                    }
+                    next.push(key);
+                }
+            }
+            next.sort_unstable();
+            frontier = next;
+        }
+        Ok(out)
+    }
+
+    fn ancestors_sync(
+        &self,
+        ctx: QueryCtx,
+        parent_column: &str,
+        id: i64,
+    ) -> Result<Vec<Record>, StorageError> {
+        let tenant = self.tenant_rule(&ctx)?;
+        let table = self.lock();
+
+        let mut chain: Vec<Record> = Vec::new();
+        let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        seen.insert(id);
+        let mut current = id;
+        while let Some(row) = table.rows.get(&current) {
+            let Some(parent) = self.parent_of(row, parent_column) else {
+                break;
+            };
+            let Some(parent_row) = table.rows.get(&parent) else {
+                // A dangling parent ends the chain like a root.
+                break;
+            };
+            if !seen.insert(parent) {
+                return Err(cycle_error(parent_column));
+            }
+            if self.visible(&ctx, &tenant, None, parent_row) {
+                chain.push(parent_row.clone());
+            }
+            current = parent;
+        }
+        // Collected child-to-root; the contract answers root first.
+        chain.reverse();
+        Ok(chain)
+    }
+}
+
+/// A parent cycle in the hierarchy column.
+fn cycle_error(parent_column: &str) -> StorageError {
+    StorageError::InvalidQuery(format!("cycle in the {parent_column:?} hierarchy"))
+}
+
+impl RecursiveCte for MemoryRepo {
+    fn descendants<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> RepoFuture<'a, Vec<(Record, u32)>> {
+        Box::pin(ready(self.descendants_sync(
+            ctx.clone(),
+            parent_column,
+            root,
+            max_depth,
+        )))
+    }
+
+    fn ancestors<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        id: i64,
+    ) -> RepoFuture<'a, Vec<Record>> {
+        Box::pin(ready(self.ancestors_sync(
+            ctx.clone(),
+            parent_column,
+            id,
+        )))
+    }
+}
+
 impl Repository for MemoryRepo {
     fn schema(&self) -> &Schema {
         &self.schema
+    }
+
+    fn recursive_cte(&self) -> Option<&dyn RecursiveCte> {
+        Some(self)
     }
 
     fn get(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, Option<Record>> {
@@ -197,6 +335,10 @@ impl Repository for MemoryRepo {
 
     fn count(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, u64> {
         Box::pin(ready(self.count_sync(ctx, filter)))
+    }
+
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(ready(self.exists_sync(ctx, filter)))
     }
 
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
@@ -213,6 +355,10 @@ impl Repository for MemoryRepo {
 
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(ready(self.upsert_sync(ctx, row)))
+    }
+
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(ready(self.batch_upsert_sync(ctx, rows)))
     }
 
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {
@@ -309,6 +455,23 @@ impl MemoryRepo {
             .values()
             .filter(|row| self.visible(&ctx, &tenant, node, row))
             .count() as u64)
+    }
+
+    fn exists_sync(
+        &self,
+        ctx: QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let tenant = self.tenant_rule(&ctx)?;
+        let table = self.lock();
+        let node = filter.as_ref().map(|f| f.node());
+        Ok(table
+            .rows
+            .values()
+            .any(|row| self.visible(&ctx, &tenant, node, row)))
     }
 
     fn create_sync(&self, ctx: QueryCtx, row: Record) -> Result<Record, StorageError> {
@@ -476,6 +639,74 @@ impl MemoryRepo {
         };
         drop(table);
         self.audit(&ctx, AuditAction::Upsert, Some(Value::Int(id)));
+        Ok(stored)
+    }
+
+    /// Upserts every row under one lock. Validation and the tenant
+    /// rule run first for the whole batch, so a bad row lands nothing;
+    /// the write pass then holds the table once.
+    fn batch_upsert_sync(&self, ctx: QueryCtx, rows: Vec<Record>) -> Result<Vec<Record>, StorageError> {
+        let tenant = self.tenant_rule(&ctx)?;
+        let pk = self.schema.primary_key.clone();
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            self.validate_row(row, "upsert payload")?;
+            match row.get(pk.as_str()) {
+                Some(Value::Int(existing)) if *existing > 0 => ids.push(*existing),
+                _ => {
+                    return Err(StorageError::InvalidQuery(
+                        "upsert requires an explicit primary key".into(),
+                    ))
+                }
+            }
+        }
+        let mut table = self.lock();
+        // The insert face of a key occupied by another tenant's
+        // invisible row is a Conflict — check the whole batch before
+        // writing anything, so the batch stays all-or-nothing.
+        // A key the batch itself already inserted becomes visible in
+        // the write pass, so only the pre-batch state decides.
+        for id in &ids {
+            let occupied = table.rows.contains_key(id);
+            let visible = table
+                .rows
+                .get(id)
+                .is_some_and(|stored| self.visible(&ctx, &tenant, None, stored));
+            if occupied && !visible {
+                return Err(StorageError::Conflict(format!(
+                    "primary key {id} already exists"
+                )));
+            }
+        }
+        let mut stored = Vec::with_capacity(rows.len());
+        for (id, row) in ids.iter().zip(&rows) {
+            let existing = table
+                .rows
+                .get(id)
+                .filter(|current| self.visible(&ctx, &tenant, None, current))
+                .cloned();
+            let row_stored = match existing {
+                Some(current) => {
+                    let mut updated = current;
+                    for (field, value) in row.iter() {
+                        updated.insert(field, value.clone());
+                    }
+                    tenant.stamp(&mut updated);
+                    table.rows.insert(*id, updated.clone());
+                    updated
+                }
+                None => {
+                    let mut full = self.materialize(row);
+                    tenant.stamp(&mut full);
+                    full.insert(pk.as_str(), *id);
+                    table.rows.insert(*id, full.clone());
+                    full
+                }
+            };
+            stored.push(row_stored);
+        }
+        drop(table);
+        self.audit(&ctx, AuditAction::BatchUpsert, None);
         Ok(stored)
     }
 

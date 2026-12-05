@@ -319,4 +319,31 @@ mod tests {
         assert_eq!(value["spans"][0]["token"], "[REDACTED]");
         assert!(!output.contains("secret"), "{output}");
     }
+
+    /// Masking must not cost the span its other fields: a redacted
+    /// span still carries everything that was not redacted.
+    #[test]
+    fn json_redaction_keeps_unredacted_span_fields() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let buffer = Buffer::default();
+        let layer = tracing_subscriber::fmt::layer::<tracing_subscriber::Registry>()
+            .json()
+            .with_ansi(false)
+            .with_writer(buffer.clone())
+            .event_format(RedactingJson::new(vec!["password".to_owned()]));
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("request", password = "secret", route = "/login");
+            let _entered = span.enter();
+            tracing::warn!(target: "test", "login");
+        });
+
+        let output = String::from_utf8(buffer.0.lock().expect("lock").clone()).expect("utf8");
+        let value: serde_json::Value = serde_json::from_str(output.trim()).expect("json");
+        assert_eq!(value["span"]["password"], "[REDACTED]");
+        assert_eq!(value["span"]["route"], "/login");
+        assert_eq!(value["span"]["name"], "request");
+    }
 }

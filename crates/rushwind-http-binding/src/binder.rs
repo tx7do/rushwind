@@ -105,14 +105,21 @@ fn populate_field_values(
     if fd.is_map() {
         return populate_map_field(v, &fd, &field_path.join("."), values);
     }
-    if values.len() > 1 {
+    // Empty values are skipped by `populate_field`, so they must not
+    // count towards the singular-leaf arity check either: `?name=&name=ada`
+    // carries exactly one value.
+    let non_empty: Vec<&String> = values.iter().filter(|value| !value.is_empty()).collect();
+    if non_empty.len() > 1 {
         return Err(format!(
             "too many values for field {:?}: {}",
             fd.name(),
             values.join(", ")
         ));
     }
-    populate_field(v, &fd, &values[0])
+    if let Some(value) = non_empty.first().copied() {
+        populate_field(v, &fd, value.as_str())?;
+    }
+    Ok(())
 }
 
 fn populate_field(v: &mut DynamicMessage, fd: &FieldDescriptor, value: &str) -> Result<(), String> {
@@ -136,6 +143,12 @@ fn populate_repeated_field(
         _ => Vec::with_capacity(values.len()),
     };
     for value in values {
+        // Empty values are skipped here exactly as they are on singular
+        // leaves: `?tags=&tags=a` appends `a` alone, and `?ids=` on an
+        // integer list does not turn into a parse failure.
+        if value.is_empty() {
+            continue;
+        }
         items.push(
             parse_field(fd, value).map_err(|e| format!("parsing list {:?}: {e}", fd.name()))?,
         );
@@ -168,7 +181,12 @@ fn populate_map_field(
         .ok_or_else(|| format!("map {:?} has no value field", fd.name()))?;
     let key = parse_field(&key_fd, &key_name)
         .map_err(|e| format!("parsing map key {:?}: {e}", fd.name()))?;
-    let val = parse_field(&value_fd, &values[values.len() - 1])
+    // Last value wins; empty values are skipped like everywhere else,
+    // so an all-empty key leaves the map entry untouched.
+    let Some(last) = values.iter().rev().find(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let val = parse_field(&value_fd, last)
         .map_err(|e| format!("parsing map value {:?}: {e}", fd.name()))?;
     let map_key = match key {
         Value::Bool(b) => MapKey::Bool(b),
@@ -499,5 +517,114 @@ fn go_parse_bool(v: &str) -> Result<bool, String> {
         "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
         "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
         _ => Err(format!("strconv.ParseBool: parsing {v:?}: invalid syntax")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+    };
+    use prost_reflect::{DescriptorPool, DynamicMessage};
+
+    use super::*;
+
+    /// A leaked pool: one message with a string and an int32 leaf.
+    fn pool() -> &'static DescriptorPool {
+        let msg = DescriptorProto {
+            name: Some("BindInput".to_string()),
+            field: [
+                ("name", 1, Type::String, Label::Optional),
+                ("count", 2, Type::Int32, Label::Optional),
+                ("tags", 3, Type::String, Label::Repeated),
+            ]
+            .map(|(name, number, ty, label)| FieldDescriptorProto {
+                name: Some(name.to_string()),
+                number: Some(number),
+                label: Some(label as i32),
+                r#type: Some(ty as i32),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        };
+        let file = FileDescriptorProto {
+            name: Some("bind_binder_test.proto".to_string()),
+            package: Some("bind.binder.v1".to_string()),
+            syntax: Some("proto3".to_string()),
+            message_type: vec![msg],
+            ..Default::default()
+        };
+        let mut set = FileDescriptorSet::default();
+        set.file.push(file);
+        Box::leak(Box::new(
+            DescriptorPool::from_file_descriptor_set(set).expect("pool"),
+        ))
+    }
+
+    fn input() -> DynamicMessage {
+        DynamicMessage::new(
+            pool().get_message_by_name("bind.binder.v1.BindInput").expect("message"),
+        )
+    }
+
+    fn pairs(pairs: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        pairs
+            .iter()
+            .map(|(key, values)| {
+                (
+                    (*key).to_string(),
+                    values.iter().map(|v| (*v).to_string()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn values_bind_by_name() {
+        let mut msg = input();
+        bind_form(&mut msg, &pairs(&[("name", &["ada"]), ("count", &["7"])])).expect("bind");
+        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
+        assert_eq!(msg.get_field_by_name("count").expect("count").as_i32(), Some(7));
+    }
+
+    /// An empty value is silently skipped, so it must not count towards
+    /// the "too many values" check: `?name=&name=ada` carries one value.
+    #[test]
+    fn an_empty_value_does_not_count_as_a_second_value() {
+        let mut msg = input();
+        let result = bind_form(&mut msg, &pairs(&[("name", &["", "ada"])]));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
+    }
+
+    #[test]
+    fn two_values_on_a_singular_leaf_are_refused() {
+        let mut msg = input();
+        let error = bind_form(&mut msg, &pairs(&[("name", &["ada", "bob"])])).expect_err("two");
+        assert!(format!("{error}").contains("too many values"), "{error:?}");
+    }
+
+    /// `?tags=` on a repeated leaf must behave like it does on a
+    /// singular one: the empty value is skipped, not pushed as `""`
+    /// (or, on a non-string kind, turned into a parse failure).
+    #[test]
+    fn an_empty_value_is_skipped_on_repeated_leaves_too() {
+        let mut msg = input();
+        bind_form(&mut msg, &pairs(&[("tags", &["", "a", ""])])).expect("bind");
+        let tags = msg.get_field_by_name("tags").expect("tags").into_owned();
+        let Value::List(items) = tags else {
+            panic!("tags is a list");
+        };
+        let rendered: Vec<_> = items.iter().filter_map(Value::as_str).collect();
+        assert_eq!(rendered, ["a"]);
+    }
+
+    #[test]
+    fn unknown_fields_are_skipped() {
+        let mut msg = input();
+        bind_form(&mut msg, &pairs(&[("nope", &["x"]), ("name", &["ada"])])).expect("bind");
+        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
     }
 }

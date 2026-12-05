@@ -139,3 +139,16 @@ fn a_lost_half_open_trial_is_reclaimed() {
     b.allow()
         .expect("the reclaimed slot must admit a fresh trial");
 }
+
+/// A zero bucket count normalizes to one bucket instead of dividing by
+/// zero, and the breaker still works.
+#[test]
+fn a_zero_bucket_count_still_builds_a_working_breaker() {
+    let breaker = HystrixBreaker::with_options(rushwind_circuitbreaker_hystrix::HystrixOptions {
+        bucket_count: 0,
+        ..Default::default()
+    });
+    assert!(breaker.allow().is_ok());
+    breaker.mark_success();
+    assert_eq!(breaker.state(), rushwind_circuitbreaker::State::Closed);
+}

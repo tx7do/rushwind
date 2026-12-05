@@ -24,13 +24,14 @@
 #![deny(missing_docs)]
 
 pub mod sql;
+mod tree;
 
 use serde_json::Value as Json;
 
 use rushwind_storage::{
     AuditAction, AuditEntry, ColumnKind, Condition, FieldMask, FilterExpr, FilterNode, ListQuery,
-    Op, Page, Paging, QueryCtx, Record, RepoFuture, Repository, Schema, Scope, StorageError,
-    TenancyDecision, Value, Viewer,
+    Op, Page, Paging, QueryCtx, Record, RecursiveCte, RepoFuture, Repository, Schema, Scope,
+    StorageError, TenancyDecision, Value, Viewer,
 };
 
 /// A [`Repository`] backed by a ClickHouse server over HTTP.
@@ -190,7 +191,10 @@ impl ClickHouseRepo {
                     ColumnKind::Real => Value::Real(text.parse().map_err(|_| {
                         StorageError::Backend(format!("column {:?} is not a float", column.name))
                     })?),
-                    ColumnKind::Bool => Value::Bool(text != "0"),
+                    // ClickHouse renders booleans as `0`/`1` in
+                    // JSONEachRow; accept the textual forms too rather
+                    // than reading every non-`0` as true.
+                    ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
                     // JSON columns store their canonical text — parse
                     // it back into the contract's kinds.
                     ColumnKind::Json => json_text_to_value(text),
@@ -511,6 +515,29 @@ impl ClickHouseRepo {
             .await
     }
 
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let wrapped = ListQuery {
+            filter,
+            ..ListQuery::default()
+        };
+        let tenant = self.tenant_rule(ctx)?;
+        let where_clause = match self.read_where(ctx, &tenant, &wrapped)? {
+            Some(where_clause) => where_clause,
+            None => return Ok(false),
+        };
+        let rows = self
+            .execute(&sql::exists_sql(&self.schema, Some(&where_clause))?)
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
     async fn create_async(&self, ctx: &QueryCtx, row: Record) -> Result<Record, StorageError> {
         self.validate_row(&row)?;
         let tenant = self.tenant_rule(ctx)?;
@@ -709,6 +736,10 @@ impl Repository for ClickHouseRepo {
         &self.schema
     }
 
+    fn recursive_cte(&self) -> Option<&dyn RecursiveCte> {
+        Some(self)
+    }
+
     fn get(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, Option<Record>> {
         Box::pin(async move {
             let tenant = self.tenant_rule(&ctx)?;
@@ -722,6 +753,10 @@ impl Repository for ClickHouseRepo {
 
     fn count(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, u64> {
         Box::pin(async move { self.count_async(&ctx, filter).await })
+    }
+
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
     }
 
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
@@ -738,6 +773,17 @@ impl Repository for ClickHouseRepo {
 
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.upsert_async(&ctx, row).await })
+    }
+
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert_async(&ctx, row).await?);
+            }
+            self.audit(&ctx, AuditAction::BatchUpsert, None);
+            Ok(stored)
+        })
     }
 
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {
@@ -924,5 +970,69 @@ mod tests {
             "SELECT * FROM `widgets` WHERE `id` = 7 AND `tenant_id` = 5 \
              ORDER BY `id` ASC LIMIT 1"
         );
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    //! The recursive-CTE SQL shapes: anchor exemption, scope/tenant
+    //! placement on the recursion, the spin guard, the depth cap, and
+    //! the composition order. The wire behaviour rides the live suite.
+
+    use super::tree::{ancestors_sql, descendants_sql};
+    use super::*;
+
+    #[test]
+    fn textual_booleans_parse_in_every_case() {
+        for text in ["1", "true", "TRUE", "yes", "on"] {
+            assert_eq!(rushwind_storage::parse_bool(text), Some(true), "{text}");
+        }
+        for text in ["0", "false", "FALSE", "no", "off"] {
+            assert_eq!(rushwind_storage::parse_bool(text), Some(false), "{text}");
+        }
+        // The old `text != "0"` read every one of these as true.
+        for text in ["maybe", "2", ""] {
+            assert_eq!(rushwind_storage::parse_bool(text), None, "{text}");
+        }
+    }
+
+    fn schema() -> Schema {
+        Schema::builder("widgets", "id")
+            .column("name", ColumnKind::Text)
+            .column("parent_id", ColumnKind::Int)
+            .column(Viewer::OWNER_COLUMN, ColumnKind::Int)
+            .build()
+            .expect("schema is valid")
+    }
+
+    #[test]
+    fn descendants_carries_the_guard_order_and_scope() {
+        let sql = descendants_sql(&schema(), "parent_id", 7, None, 11, "`owner_id` = 1");
+        assert!(sql.starts_with("WITH RECURSIVE rushwind_tree AS ("));
+        // The anchor is a bare id match — no scope predicate on it.
+        assert!(sql.contains("WHERE `id` = 7 UNION ALL"), "{sql}");
+        // The spin guard rides the recursion; scope rides every step.
+        assert!(sql.contains("WHERE r.`depth` < 11 AND (`owner_id` = 1)"), "{sql}");
+        assert!(sql.contains("ORDER BY r.`depth` ASC, t.`id` ASC"), "{sql}");
+        assert!(sql.contains("WHERE t.`id` != 7"), "root excluded: {sql}");
+        assert!(sql.contains("AS `rushwind_depth`"), "{sql}");
+    }
+
+    #[test]
+    fn descendants_honors_a_depth_cap() {
+        let sql = descendants_sql(&schema(), "parent_id", 7, Some(3), 11, "1");
+        assert!(sql.contains("r.`depth` < 11 AND r.`depth` < 3"), "{sql}");
+    }
+
+    #[test]
+    fn ancestors_seeds_from_the_parent_and_orders_root_first() {
+        let sql = ancestors_sql(&schema(), "parent_id", 7, 11, "`owner_id` = 1");
+        // The seed row is scope-checked: the composition reads `id` first.
+        assert!(
+            sql.contains("WHERE `id` = 7 AND `parent_id` IS NOT NULL AND (`owner_id` = 1)"),
+            "{sql}"
+        );
+        assert!(sql.contains("t.`parent_id` IS NOT NULL AND r.`depth` < 11"), "{sql}");
+        assert!(sql.contains("ORDER BY r.`depth` DESC"), "root first: {sql}");
     }
 }

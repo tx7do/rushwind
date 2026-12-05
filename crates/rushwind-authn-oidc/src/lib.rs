@@ -110,7 +110,14 @@ impl OidcAuthenticator {
     /// Connects: runs discovery (unless [`OidcOptions::jwks_uri`] is
     /// set) and fetches the JWKS, caching one key per `kid`. The IO
     /// half — everything after this constructor is sync.
-    pub async fn connect(options: OidcOptions) -> Result<Self, AuthnError> {
+    pub async fn connect(mut options: OidcOptions) -> Result<Self, AuthnError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.issuer.is_empty() {
             return Err(AuthnError::GetKeyFailed);
         }

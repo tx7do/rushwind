@@ -417,6 +417,15 @@ impl SeaRepo {
     // ---- async implementations ----------------------------------------------
 
     async fn get_async(&self, ctx: &QueryCtx, id: Value) -> Result<Option<Record>, StorageError> {
+        self.get_on(&self.db, ctx, id).await
+    }
+
+    async fn get_on<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        ctx: &QueryCtx,
+        id: Value,
+    ) -> Result<Option<Record>, StorageError> {
         let id = expect_id(&id)?;
         // The tenant rule resolves before the denial check: an unidentified
         // viewer on a tenant-scoped table fails closed even when its range
@@ -443,8 +452,7 @@ impl SeaRepo {
         }
         select.cond_where(cond);
         select.limit(1);
-        let row = self
-            .db
+        let row = conn
             .query_one_raw(self.statement(&select))
             .await
             .map_err(|e| self.map_err(e))?;
@@ -545,6 +553,43 @@ impl SeaRepo {
         )?;
         self.count_matching(&Alias::new(&self.schema.table), &where_clause)
             .await
+    }
+
+    /// `SELECT 1 ... LIMIT 1` — the engine's cheap existence probe; it
+    /// stops at the first match instead of counting the whole set.
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let tenant = TenantSql::resolve(&self.schema, ctx)?;
+        let scope = self.scope_sql(ctx)?;
+        if matches!(scope, ScopeSql::Deny) {
+            return Ok(false);
+        }
+        let where_clause = self.where_sql(
+            &scope,
+            &tenant,
+            &ListQuery {
+                filter,
+                ..ListQuery::default()
+            },
+        )?;
+        let mut probe = Query::select();
+        probe.from(Alias::new(&self.schema.table)).expr(Expr::cust("1"));
+        if let Some(cond) = where_clause {
+            probe.cond_where(cond);
+        }
+        probe.limit(1);
+        let rows = self
+            .db
+            .query_all_raw(self.statement(&probe))
+            .await
+            .map_err(|e| self.map_err(e))?;
+        Ok(!rows.is_empty())
     }
 
     /// One INSERT for a validated row; returns the primary key it landed on.
@@ -760,6 +805,18 @@ impl SeaRepo {
     }
 
     async fn upsert_async(&self, ctx: &QueryCtx, row: Record) -> Result<Record, StorageError> {
+        self.upsert_on(&self.db, ctx, row).await
+    }
+
+    /// The upsert body against an explicit connection, so a batch can
+    /// run every row inside one transaction and see its own earlier
+    /// writes.
+    async fn upsert_on<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        ctx: &QueryCtx,
+        row: Record,
+    ) -> Result<Record, StorageError> {
         self.validate_row(&row)?;
         let pk = self.schema.primary_key.clone();
         let id = match row.get(pk.as_str()) {
@@ -783,7 +840,7 @@ impl SeaRepo {
         // The previous ON CONFLICT (pk) DO UPDATE conjoined neither scope nor
         // tenant, so a tenant viewer could rewrite any row on the table by pk
         // and get it back unscoped.
-        match self.get_async(ctx, Value::Int(id)).await? {
+        match self.get_on(conn, ctx, Value::Int(id)).await? {
             Some(_) => {
                 // Update face: merge the payload's own columns over the
                 // visible row through a scoped UPDATE — the WHERE side
@@ -814,8 +871,7 @@ impl SeaRepo {
                         cond = cond.add(predicate);
                     }
                     update.cond_where(cond);
-                    let exec = self
-                        .db
+                    let exec = conn
                         .execute_raw(self.statement(&update))
                         .await
                         .map_err(|e| self.map_err(e))?;
@@ -828,7 +884,7 @@ impl SeaRepo {
                 // just written inside this viewer's context, and the read
                 // must obey the same boundaries the write did.
                 let stored = self
-                    .get_async(ctx, Value::Int(id))
+                    .get_on(conn, ctx, Value::Int(id))
                     .await?
                     .ok_or(StorageError::NotFound)?;
                 self.audit(ctx, AuditAction::Upsert, Some(Value::Int(id)));
@@ -841,7 +897,7 @@ impl SeaRepo {
                 // [`StorageError::Conflict`]: never a silent overwrite. The
                 // return value is the stamped row just written, not an
                 // unscoped read-back of a row this viewer may not see.
-                self.insert_async(&self.db, &row).await?;
+                self.insert_async(conn, &row).await?;
                 self.audit(ctx, AuditAction::Upsert, Some(Value::Int(id)));
                 Ok(self.materialized_record(&row, id))
             }
@@ -900,6 +956,10 @@ impl Repository for SeaRepo {
         Box::pin(async move { self.count_async(&ctx, filter).await })
     }
 
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
+    }
+
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.create_async(&ctx, row).await })
     }
@@ -914,6 +974,21 @@ impl Repository for SeaRepo {
 
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.upsert_async(&ctx, row).await })
+    }
+
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            // One transaction for the batch, so a failure lands nothing and
+            // each row's probe sees the batch's own earlier writes.
+            let txn = self.db.begin().await.map_err(|e| self.map_err(e))?;
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert_on(&txn, &ctx, row).await?);
+            }
+            txn.commit().await.map_err(|e| self.map_err(e))?;
+            self.audit(&ctx, AuditAction::BatchUpsert, None);
+            Ok(stored)
+        })
     }
 
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {

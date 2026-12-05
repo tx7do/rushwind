@@ -10,10 +10,12 @@
 //! modes, plus three traits engines implement: [`ChatModel`] (one
 //! assistant turn), [`StreamingChatModel`] (the turn as a stream of
 //! [`ChatStreamEvent`]s — content deltas, assembled tool calls, the
-//! finish reason) and [`EmbeddingModel`] (texts to vectors). There is
-//! a single engine today (`rushwind-ai-openai`): one OpenAI-compatible
-//! client story, and orchestration frameworks (chains, agents,
-//! compose graphs) stay the caller's business.
+//! finish reason) and [`EmbeddingModel`] (texts to vectors). Two
+//! engines ship: `rushwind-ai-openai` (OpenAI, Qwen, Ollama — one
+//! OpenAI-compatible client story) and `rushwind-ai-anthropic` (the
+//! Messages API, translated onto these shapes; it has no embedding
+//! face). Orchestration frameworks (chains, agents, compose graphs)
+//! stay the caller's business.
 //!
 //! Missing configuration surfaces as typed errors: a cloud [`Config`]
 //! without [`CloudConfig`] is [`AiError::MissingCloudConfig`], a

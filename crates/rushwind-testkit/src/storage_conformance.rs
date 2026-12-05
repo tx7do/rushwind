@@ -451,6 +451,51 @@ macro_rules! rushwind_storage_conformance_suite {
                 assert_eq!(total, 1, "upsert must not duplicate rows");
             }
 
+            #[tokio::test]
+            async fn batch_upsert_inserts_and_updates_in_order() {
+                let repo = $factory().await;
+                let first = repo
+                    .batch_upsert(
+                        ctx(),
+                        vec![
+                            widget_with_id(31, "a", 1, None, 1, 1),
+                            widget_with_id(32, "b", 2, None, 1, 1),
+                        ],
+                    )
+                    .await
+                    .expect("batch insert succeeds");
+                assert_eq!(first.len(), 2);
+                assert_eq!(id_of(&first[0]), 31);
+                assert_eq!(id_of(&first[1]), 32);
+
+                let second = repo
+                    .batch_upsert(
+                        ctx(),
+                        vec![
+                            widget_with_id(31, "a2", 3, None, 1, 1),
+                            widget_with_id(33, "c", 4, None, 1, 1),
+                        ],
+                    )
+                    .await
+                    .expect("batch upsert succeeds");
+                assert_eq!(
+                    second[0].get("name").and_then(Value::as_str),
+                    Some("a2"),
+                    "an existing key takes the update face"
+                );
+                assert_eq!(id_of(&second[1]), 33);
+                let total = repo.count(ctx(), None).await.expect("count succeeds");
+                assert_eq!(total, 3, "batch upsert must not duplicate rows");
+            }
+
+            #[tokio::test]
+            async fn an_empty_batch_upsert_lands_nothing() {
+                let repo = $factory().await;
+                let stored = repo.batch_upsert(ctx(), Vec::new()).await.expect("succeeds");
+                assert!(stored.is_empty());
+                assert_eq!(repo.count(ctx(), None).await.expect("count succeeds"), 0);
+            }
+
             // ---- filtering ------------------------------------------------------
 
             #[tokio::test]

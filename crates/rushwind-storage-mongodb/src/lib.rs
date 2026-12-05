@@ -36,7 +36,8 @@ use mongodb::Collection;
 
 use rushwind_storage::{
     AuditAction, AuditEntry, FieldMask, FilterExpr, ListQuery, Page, Paging, QueryCtx, Record,
-    RepoFuture, Repository, Schema, Scope, StorageError, TenancyDecision, Value, Viewer,
+    RecursiveCte, RepoFuture, Repository, Schema, Scope, StorageError, TenancyDecision, Value,
+    Viewer,
 };
 
 /// A [`Repository`] backed by one MongoDB collection.
@@ -458,6 +459,37 @@ impl MongoRepo {
             .map_err(|e| self.map_err(e))
     }
 
+    /// `find_one` with an empty projection — Mongo stops at the first
+    /// match instead of counting the whole result set.
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let tenant = TenantRule::resolve(&self.schema, ctx)?;
+        let scope = self.scope_doc(ctx)?;
+        if matches!(scope, ScopeDoc::Deny) {
+            return Ok(false);
+        }
+        let filter = self.read_filter(
+            &scope,
+            &tenant,
+            &ListQuery {
+                filter,
+                ..ListQuery::default()
+            },
+        )?;
+        let found = self
+            .collection
+            .find_one(filter)
+            .await
+            .map_err(|e| self.map_err(e))?;
+        Ok(found.is_some())
+    }
+
     async fn create_async(&self, ctx: &QueryCtx, row: Record) -> Result<Record, StorageError> {
         self.validate_row(&row)?;
         let tenant = TenantRule::resolve(&self.schema, ctx)?;
@@ -733,6 +765,10 @@ impl Repository for MongoRepo {
         Box::pin(async move { self.count_async(&ctx, filter).await })
     }
 
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
+    }
+
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.create_async(&ctx, row).await })
     }
@@ -749,9 +785,179 @@ impl Repository for MongoRepo {
         Box::pin(async move { self.upsert_async(&ctx, row).await })
     }
 
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert_async(&ctx, row).await?);
+            }
+            self.audit(&ctx, AuditAction::BatchUpsert, None);
+            Ok(stored)
+        })
+    }
+
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {
         Box::pin(async move { self.delete_async(&ctx, id).await })
     }
+
+    fn recursive_cte(&self) -> Option<&dyn RecursiveCte> {
+        Some(self)
+    }
+}
+
+/// The `$graphLookup` walk: one aggregation pulls the whole reachable
+/// subtree, the depth is then assigned client-side.
+///
+/// `$graphLookup` carries no depth, and a pipeline that computed one
+/// per hop would need a `$function` the server does not always
+/// provide, so the walk returns the reachable set and the depth comes
+/// from a breadth-first pass over the parent links here — still one
+/// round trip, never one list per level.
+///
+/// `restrictSearchWithMatch` holds the viewer scope and the tenant
+/// predicate, so the walk only passes through rows the viewer may
+/// see; the root itself is read through the scoped point path first.
+impl RecursiveCte for MongoRepo {
+    fn descendants<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> RepoFuture<'a, Vec<(Record, u32)>> {
+        Box::pin(async move {
+            let scope = self.scope_doc(ctx)?;
+            if matches!(scope, ScopeDoc::Deny) {
+                return Ok(Vec::new());
+            }
+            let tenant = TenantRule::resolve(&self.schema, ctx)?;
+            if self.get_async(ctx, Value::Int(root)).await?.is_none() {
+                return Ok(Vec::new());
+            }
+            let mut restricted = vec![doc! { &self.schema.primary_key: { "$ne": root } }];
+            if let ScopeDoc::Pass(scope_doc) = &scope {
+                if !scope_doc.is_empty() {
+                    restricted.push(scope_doc.clone());
+                }
+            }
+            if let Some(predicate) = tenant.predicate() {
+                restricted.push(predicate);
+            }
+            let pipeline = vec![
+                doc! { "$match": { &self.schema.primary_key: root } },
+                doc! { "$graphLookup": {
+                    "from": self.schema.table.clone(),
+                    "startWith": format!("${}", self.schema.primary_key),
+                    "connectFromField": parent_column,
+                    "connectToField": self.schema.primary_key.clone(),
+                    "as": "rushwind_reachable",
+                    "depthField": "rushwind_hops",
+                    "restrictSearchWithMatch": { "$and": restricted },
+                } },
+                doc! { "$project": { "rushwind_reachable": 1 } },
+            ];
+            let mut cursor = self
+                .collection
+                .aggregate(pipeline)
+                .await
+                .map_err(|e| self.map_err(e))?;
+            let mut reachable: Vec<Document> = Vec::new();
+            while cursor.advance().await.map_err(|e| self.map_err(e))? {
+                let document = cursor.deserialize_current().map_err(|e| self.map_err(e))?;
+                if let Some(list) = document.get_array("rushwind_reachable").ok() {
+                    for entry in list {
+                        if let Bson::Document(entry) = entry {
+                            reachable.push(entry.clone());
+                        }
+                    }
+                }
+            }
+            let pk = self.schema.primary_key.clone();
+            let mut rows: Vec<(Record, u32)> = Vec::new();
+            for document in reachable {
+                let record = self.document_to_record(&document)?;
+                let hops = match document.get("rushwind_hops") {
+                    Some(Bson::Int32(hops)) => *hops as u32,
+                    Some(Bson::Int64(hops)) => *hops as u32,
+                    _ => 1,
+                };
+                rows.push((record, hops));
+            }
+            order_subtree(&mut rows, &pk, max_depth)?;
+            Ok(rows)
+        })
+    }
+
+    fn ancestors<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        id: i64,
+    ) -> RepoFuture<'a, Vec<Record>> {
+        Box::pin(async move {
+            // The chain is short (bounded by the tree height) and climbs
+            // one parent at a time through the scoped point path — the
+            // composition baseline, which keeps the scope check on every
+            // hop.
+            let mut chain: Vec<Record> = Vec::new();
+            let mut visited: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+            visited.insert(id);
+            let mut cursor = id;
+            loop {
+                let Some(row) = self.get_async(ctx, Value::Int(cursor)).await? else {
+                    break;
+                };
+                let Some(parent) = row.get(parent_column).and_then(Value::as_i64) else {
+                    break;
+                };
+                if !visited.insert(parent) {
+                    return Err(StorageError::InvalidQuery(format!(
+                        "parent cycle detected at id {parent}"
+                    )));
+                }
+                match self.get_async(ctx, Value::Int(parent)).await? {
+                    Some(parent_row) => chain.push(parent_row),
+                    None => break,
+                }
+                cursor = parent;
+            }
+            chain.reverse();
+            Ok(chain)
+        })
+    }
+}
+
+/// Orders the `$graphLookup` answer into the contract's shape: the
+/// hop count (which the server reports from the root) is the depth,
+/// rows sort depth-then-primary-key, the depth cap applies, and a
+/// duplicate id is a parent cycle — under one-parent-per-row data two
+/// paths to one id is precisely a cycle.
+fn order_subtree(
+    rows: &mut Vec<(Record, u32)>,
+    pk: &str,
+    max_depth: Option<u32>,
+) -> Result<(), StorageError> {
+    rows.sort_by(|a, b| {
+        a.1.cmp(&b.1).then_with(|| {
+            let left = a.0.get(pk).and_then(Value::as_i64).unwrap_or(0);
+            let right = b.0.get(pk).and_then(Value::as_i64).unwrap_or(0);
+            left.cmp(&right)
+        })
+    });
+    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    for (record, _) in rows.iter() {
+        if let Some(id) = record.get(pk).and_then(Value::as_i64) {
+            if !seen.insert(id) {
+                return Err(StorageError::InvalidQuery(format!(
+                    "parent cycle detected at id {id}"
+                )));
+            }
+        }
+    }
+    if let Some(cap) = max_depth {
+        rows.retain(|(_, depth)| *depth <= cap);
+    }
+    Ok(())
 }
 
 /// The viewer scope rendered for MongoDB: denied (empty everything) or the
@@ -761,4 +967,41 @@ enum ScopeDoc {
     Deny,
     /// The scope predicate to conjoin (possibly the match-all `{}`).
     Pass(Document),
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    fn row(id: i64) -> Record {
+        let mut record = Record::new();
+        record.insert("id", Value::Int(id));
+        record
+    }
+
+    #[test]
+    fn the_subtree_orders_depth_then_key() {
+        let mut rows = vec![(row(4), 2), (row(3), 1), (row(2), 1)];
+        order_subtree(&mut rows, "id", None).expect("orders");
+        let ids: Vec<i64> = rows
+            .iter()
+            .map(|(record, _)| record.get("id").and_then(Value::as_i64).unwrap())
+            .collect();
+        assert_eq!(ids, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn the_depth_cap_truncates() {
+        let mut rows = vec![(row(2), 1), (row(4), 2)];
+        order_subtree(&mut rows, "id", Some(1)).expect("orders");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0.get("id").and_then(Value::as_i64), Some(2));
+    }
+
+    #[test]
+    fn a_repeated_id_is_a_cycle() {
+        let mut rows = vec![(row(2), 1), (row(2), 3)];
+        let err = order_subtree(&mut rows, "id", None).expect_err("refuses");
+        assert!(matches!(err, StorageError::InvalidQuery(msg) if msg.contains("cycle")));
+    }
 }

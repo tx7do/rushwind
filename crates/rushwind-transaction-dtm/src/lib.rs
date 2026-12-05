@@ -286,7 +286,15 @@ impl DtmClient {
     /// default client carries a total-request timeout ([`DEFAULT_HTTP_TIMEOUT`]):
     /// without one, a DTM server that stalls hangs every saga/tcc/xa
     /// call chain forever.
+    ///
+    /// A zero timeout is a hard deadline firing before the first byte,
+    /// so it is raised to 1 s rather than failing every call.
     pub fn with_server_and_timeout(server: impl Into<String>, timeout: Duration) -> Self {
+        let timeout = if timeout.is_zero() {
+            Duration::from_secs(1)
+        } else {
+            timeout
+        };
         Self {
             inner: Arc::new(Inner {
                 http: reqwest::Client::builder()

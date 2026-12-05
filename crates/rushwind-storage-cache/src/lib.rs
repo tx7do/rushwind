@@ -267,6 +267,10 @@ impl Repository for CacheRepo {
         Box::pin(async move { self.inner.count(ctx, filter).await })
     }
 
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.inner.exists(ctx, filter).await })
+    }
+
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(self.create_async(ctx, row))
     }

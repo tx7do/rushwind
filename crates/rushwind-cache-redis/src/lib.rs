@@ -28,6 +28,17 @@ use std::time::Duration;
 use redis::AsyncCommands;
 use rushwind_cache::{BoxFuture, Cache, CacheError, Item};
 
+/// The TTL in milliseconds for Redis's `PX` argument.
+///
+/// `PX` has no sub-millisecond resolution and `PX 0` means "already
+/// expired", so a sub-millisecond TTL rounds *up* to 1ms rather than
+/// truncating to zero and landing a write that vanishes immediately.
+fn px(ttl: Duration) -> u64 {
+    u64::try_from(ttl.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
 struct Inner {
     connection: redis::aio::ConnectionManager,
     key_prefix: String,
@@ -95,7 +106,7 @@ impl Cache for RedisCache {
             let mut connection = self.inner.connection.clone();
             let options = match ttl {
                 Some(ttl) => redis::SetOptions::default()
-                    .with_expiration(redis::SetExpiry::PX(ttl.as_millis() as u64)),
+                    .with_expiration(redis::SetExpiry::PX(px(ttl))),
                 None => redis::SetOptions::default(),
             };
             let _: () =
@@ -118,7 +129,7 @@ impl Cache for RedisCache {
                     redis::SetOptions::default().conditional_set(redis::ExistenceCheck::NX);
                 match ttl {
                     Some(ttl) => {
-                        options.with_expiration(redis::SetExpiry::PX(ttl.as_millis() as u64))
+                        options.with_expiration(redis::SetExpiry::PX(px(ttl)))
                     }
                     None => options,
                 }
@@ -188,7 +199,7 @@ impl Cache for RedisCache {
             for item in items {
                 let options = match item.ttl {
                     Some(ttl) => redis::SetOptions::default()
-                        .with_expiration(redis::SetExpiry::PX(ttl.as_millis() as u64)),
+                        .with_expiration(redis::SetExpiry::PX(px(ttl))),
                     None => redis::SetOptions::default(),
                 };
                 pipe.set_options(self.key(&item.key), item.value.as_slice(), options);
@@ -215,4 +226,24 @@ pub struct RedisSettings {
     pub url: String,
     /// The prefix prepended to every cache key.
     pub key_prefix: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::px;
+    use std::time::Duration;
+
+    #[test]
+    fn a_sub_millisecond_ttl_rounds_up_to_one() {
+        // `PX 0` would expire the write immediately.
+        assert_eq!(px(Duration::from_micros(1)), 1);
+        assert_eq!(px(Duration::from_micros(999)), 1);
+        assert_eq!(px(Duration::ZERO), 1);
+    }
+
+    #[test]
+    fn whole_milliseconds_pass_through() {
+        assert_eq!(px(Duration::from_millis(1)), 1);
+        assert_eq!(px(Duration::from_millis(1500)), 1500);
+    }
 }

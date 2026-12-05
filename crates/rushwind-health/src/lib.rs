@@ -174,10 +174,15 @@ impl Default for HealthOptions {
 
 impl Health {
     /// Builds an aggregator with the default options.
+    ///
+    /// A zero timeout is raised to 1 ms: `timeout(ZERO, …)` fires before
+    /// the checker ever gets polled, so a zero would report every
+    /// component down. `timeout_ms: 0` on the settings wire is a
+    /// plausible way to spell "default", not "fail everything".
     pub fn new(options: HealthOptions) -> Self {
         Self {
             checkers: RwLock::new(Vec::new()),
-            timeout: options.timeout,
+            timeout: options.timeout.max(Duration::from_millis(1)),
         }
     }
 

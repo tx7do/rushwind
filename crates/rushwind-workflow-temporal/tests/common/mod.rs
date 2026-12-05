@@ -40,6 +40,9 @@ pub struct TemporalMock {
     /// namespace/id → (status, request echo).
     workflows: Mutex<BTreeMap<String, (ExecutionStatus, Value)>>,
     last_bearer: Mutex<String>,
+    /// GET 404s for this many requests, simulating a server lagging
+    /// behind its own accept.
+    lagging_gets: Mutex<u32>,
 }
 
 impl TemporalMock {
@@ -55,6 +58,11 @@ impl TemporalMock {
             .next()
             .map(|(_, request)| request.clone())
             .unwrap_or(Value::Null)
+    }
+
+    /// Makes the next `count` GETs answer 404.
+    pub fn lag_gets(&self, count: u32) {
+        *self.lagging_gets.lock().expect("mock lag") = count;
     }
 
     pub fn set_status(&self, namespace: &str, id: &str, status: ExecutionStatus) {
@@ -109,7 +117,15 @@ impl TemporalMock {
                     }),
                 )
             }
-            ("GET", None) => match self.workflows.lock().expect("mock store").get(&key) {
+            ("GET", None) => {
+                {
+                    let mut lagging = self.lagging_gets.lock().expect("mock lag");
+                    if *lagging > 0 {
+                        *lagging -= 1;
+                        return (404, json!({"message": "not found"}));
+                    }
+                }
+                match self.workflows.lock().expect("mock store").get(&key) {
                 Some((status, request)) => (
                     200,
                     json!({
@@ -120,8 +136,9 @@ impl TemporalMock {
                         }
                     }),
                 ),
-                None => (404, json!({"message": "not found"})),
-            },
+                    None => (404, json!({"message": "not found"})),
+                }
+            }
             ("POST", Some("terminate")) => {
                 let mut workflows = self.workflows.lock().expect("mock store");
                 match workflows.get(&key).cloned() {

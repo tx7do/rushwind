@@ -35,7 +35,9 @@
 //! | Capability | Status |
 //! |:---|:---|
 //! | loader / executor / globals / functions / modules / watch / lifecycle | implemented |
-//! | sandbox, runtime hooks, sync+quota | not offered |
+//! | runtime hooks | implemented (inline before each run) |
+//! | sync executor | implemented (the native path — CEL evaluation is synchronous) |
+//! | sandbox, quota | not offered — an expression has no dialect switch and cel-interpreter no step budget; CEL evaluation is bounded by the expression's own size |
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -48,8 +50,9 @@ use cel_interpreter::{Context as CelContext, Program, Value as CelValue};
 use tokio::task::AbortHandle;
 
 use rushwind_script::{
-    register_factory, BoxFuture, GlobalAccessor, HostFunction, ScriptEngine, ScriptError,
-    ScriptExecutor, ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource,
+    register_factory, BoxFuture, GlobalAccessor, HostFunction, RuntimeHook, RuntimeHookRegistrar,
+    ScriptEngine, ScriptError, ScriptExecutor, ScriptLoader, ScriptValue, ScriptWatcher,
+    SharedEngine, SharedScriptSource, SyncExecutor,
 };
 
 /// The registry name.
@@ -66,6 +69,9 @@ pub struct CelEngine {
     watchers: Mutex<HashMap<String, AbortHandle>>,
     weak: Mutex<Weak<Self>>,
     last_error: Mutex<Option<ScriptError>>,
+    /// Hooks replayed before every run — CEL evaluates synchronously
+    /// with no runtime object, so "the runtime" is the run itself.
+    runtime_hooks: Mutex<Vec<RuntimeHook>>,
 }
 
 impl CelEngine {
@@ -82,6 +88,7 @@ impl CelEngine {
             watchers: Mutex::new(HashMap::new()),
             weak: Mutex::new(Weak::new()),
             last_error: Mutex::new(None),
+            runtime_hooks: Mutex::new(Vec::new()),
         }
     }
 
@@ -294,6 +301,34 @@ impl ScriptEngine for CelEngine {
     fn as_watcher(self: Arc<Self>) -> Option<Arc<dyn ScriptWatcher>> {
         Some(self)
     }
+
+    fn as_runtime_hook_registrar(self: Arc<Self>) -> Option<Arc<dyn RuntimeHookRegistrar>> {
+        Some(self)
+    }
+
+    fn as_sync_executor(self: Arc<Self>) -> Option<Arc<dyn SyncExecutor>> {
+        Some(self)
+    }
+}
+
+impl RuntimeHookRegistrar for CelEngine {
+    /// Hooks accumulate and replay before every run.
+    fn add_runtime_hook(&self, hook: RuntimeHook) -> Result<(), ScriptError> {
+        self.runtime_hooks
+            .lock()
+            .expect("cel engine hook lock")
+            .push(hook);
+        self.clear_last_error();
+        Ok(())
+    }
+}
+
+impl SyncExecutor for CelEngine {
+    /// The native path: `cel_interpreter` evaluates synchronously, so
+    /// the async face is already a wrapped call.
+    fn execute_sync(&self) -> BoxFuture<'_, Result<ScriptValue, ScriptError>> {
+        self.execute()
+    }
 }
 
 impl ScriptLoader for CelEngine {
@@ -348,6 +383,17 @@ impl ScriptExecutor for CelEngine {
     fn execute(&self) -> BoxFuture<'_, Result<ScriptValue, ScriptError>> {
         Box::pin(async move {
             self.guard_initialized()?;
+            let hooks: Vec<RuntimeHook> = self
+                .runtime_hooks
+                .lock()
+                .expect("cel engine hook lock")
+                .clone();
+            for hook in hooks {
+                if let Err(err) = futures::executor::block_on(hook()) {
+                    self.set_last_error(err.clone());
+                    return Err(err);
+                }
+            }
             let globals = self.globals.lock().expect("cel engine global lock").clone();
             let mut context = CelContext::default();
             for (name, value) in &globals {

@@ -55,9 +55,35 @@ async fn level_change_applies_without_restart() {
     tracing::warn!(target: "smoke.reload", "warn-before-reload");
 
     // Tighten the file output to warn; the watcher picks it up within
-    // the 1s interval plus one poll of slack.
+    // the 1s interval. The budget is generous on purpose: the poll is a
+    // 1s sleep, and a loaded runner (the whole workspace running
+    // concurrently) can stretch scheduler wakeups well past that.
     std::fs::write(&config_path, config_text(&dir, "warn")).expect("rewrite config");
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+
+    // Give the watcher time to pick the rewrite up. The poll interval
+    // is 1s, but a runner carrying the whole workspace concurrently
+    // stretches scheduler wakeups unpredictably — the budget is
+    // deliberately far past it. The wait *polls* rather than sleeping
+    // once: a probe line that lands before the new filter is installed
+    // must not decide the outcome, and a reload that took longer than
+    // one interval still passes.
+    // Each probe carries its own ordinal: a probe that lands before the
+    // new filter is installed writes its own line, so re-testing the
+    // same string would never observe the change.
+    let mut applied = false;
+    for tick in 0..100 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let probe = format!("probe-{tick}");
+        tracing::info!(target: "smoke.reload", "{}", probe);
+        if !file_contents(&dir).contains(&probe) {
+            applied = true;
+            break;
+        }
+    }
+    assert!(
+        applied,
+        "the reload watcher never applied the tightened level within 20s"
+    );
 
     tracing::info!(target: "smoke.reload", "info-after-reload");
     tracing::warn!(target: "smoke.reload", "warn-after-reload");

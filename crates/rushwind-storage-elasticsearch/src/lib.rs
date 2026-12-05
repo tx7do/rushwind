@@ -54,9 +54,21 @@ use serde_json::{json, Value as Json};
 
 use rushwind_storage::{
     AuditAction, AuditEntry, ColumnKind, FieldMask, FilterExpr, FilterNode, ListQuery, Page,
-    Paging, QueryCtx, Record, RepoFuture, Repository, Schema, Scope, StorageError, TenancyDecision,
-    Value, Viewer,
+    Paging, QueryCtx, Record, RecursiveCte, RepoFuture, Repository, Schema, Scope, Sort,
+    StorageError, TenancyDecision, Value, Viewer,
 };
+
+/// How many children one hierarchy request asks for.
+const LEVEL_PAGE: u64 = 500;
+
+/// Where `from` paging stops being reliable; a level this wide ends
+/// there rather than paging past the cap.
+const LEVEL_MAX_FROM: u64 = 10_000;
+
+/// A parent cycle in the hierarchy column.
+fn hierarchy_cycle(parent_column: &str) -> StorageError {
+    StorageError::InvalidQuery(format!("cycle in the {parent_column:?} hierarchy"))
+}
 
 /// A [`Repository`] backed by an Elasticsearch (or OpenSearch) REST
 /// endpoint.
@@ -226,7 +238,13 @@ impl ElasticRepo {
                             ColumnKind::Text => Value::Text(text.clone()),
                             // A Json column's scalars read back native.
                             ColumnKind::Json => Value::Text(text.clone()),
-                            _ => Value::Bool(text != "false"),
+                            ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
+                            ColumnKind::Int => Value::Int(text.parse().map_err(|_| {
+                                StorageError::Backend(format!("int64 from {text:?}"))
+                            })?),
+                            ColumnKind::Real => Value::Real(text.parse().map_err(|_| {
+                                StorageError::Backend(format!("float from {text:?}"))
+                            })?),
                         },
                         // A Json column's composites read back typed —
                         // arrays typed element-wise, objects as their
@@ -406,6 +424,150 @@ impl ElasticRepo {
     fn expect_id(&self, id: &Value) -> Result<i64, StorageError> {
         id.as_i64()
             .ok_or_else(|| StorageError::InvalidQuery("the primary key must be an integer".into()))
+    }
+
+    /// Every row whose `parent_column` is exactly `parent`, scope and
+    /// tenant enforced by the query, primary key ascending.
+    ///
+    /// One level at a time, so the walk never pulls the whole index —
+    /// each request is a `term` on the parent field.
+    async fn children_of(
+        &self,
+        ctx: &QueryCtx,
+        tenant: &TenantRule,
+        parent_column: &str,
+        parent: i64,
+    ) -> Result<Vec<Record>, StorageError> {
+        let scope = match self.scope_query(ctx, tenant)? {
+            Some(scope) => scope,
+            None => return Ok(Vec::new()),
+        };
+        let mapper = |column: &str| self.field_of(column);
+        let query = json!({ "bool": { "must": [
+            scope,
+            { "term": { mapper(parent_column): parent } }
+        ] } });
+
+        let mut rows = Vec::new();
+        let mut from = 0u64;
+        loop {
+            let body = query::search_body(
+                &query,
+                &Sort::default(),
+                &self.schema.primary_key,
+                &mapper,
+                Some(from),
+                LEVEL_PAGE,
+                &self.select_columns(&None),
+            );
+            let (status, response) = self
+                .call(
+                    reqwest::Method::POST,
+                    &format!("/{}/_search", self.index()),
+                    Some(body),
+                )
+                .await?;
+            if status == 404 {
+                return Ok(rows);
+            }
+            if status != 200 {
+                return Err(StorageError::Backend(format!(
+                    "elasticsearch hierarchy search failed ({status}): {response}"
+                )));
+            }
+            let hits = response
+                .pointer("/hits/hits")
+                .and_then(Json::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let fetched = hits.len() as u64;
+            for hit in &hits {
+                let id = hit
+                    .get("_id")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| StorageError::Backend("hit without _id".into()))?;
+                let source = hit.get("_source").cloned().unwrap_or(Json::Null);
+                rows.push(self.document_to_record(id, &source)?);
+            }
+            // A short page is the end of the level; `from` paging stops
+            // being usable past the index cap, so a full one at the cap
+            // also ends it.
+            if fetched < LEVEL_PAGE || from + fetched >= LEVEL_MAX_FROM {
+                break;
+            }
+            from += fetched;
+        }
+        Ok(rows)
+    }
+
+    async fn descendants_async(
+        &self,
+        ctx: &QueryCtx,
+        parent_column: &str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> Result<Vec<(Record, u32)>, StorageError> {
+        let tenant = self.tenant_rule(ctx)?;
+        let mut out = Vec::new();
+        let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::from([root]);
+        let mut frontier = vec![root];
+        let mut depth = 0u32;
+        while !frontier.is_empty() {
+            depth += 1;
+            if max_depth.is_some_and(|cap| depth > cap) {
+                break;
+            }
+            let mut next = Vec::new();
+            for parent in frontier {
+                for row in self
+                    .children_of(ctx, &tenant, parent_column, parent)
+                    .await?
+                {
+                    let Some(key) = row.get(&self.schema.primary_key).and_then(Value::as_i64)
+                    else {
+                        continue;
+                    };
+                    if !seen.insert(key) {
+                        return Err(hierarchy_cycle(parent_column));
+                    }
+                    out.push((row, depth));
+                    next.push(key);
+                }
+            }
+            next.sort_unstable();
+            frontier = next;
+        }
+        Ok(out)
+    }
+
+    async fn ancestors_async(
+        &self,
+        ctx: &QueryCtx,
+        parent_column: &str,
+        id: i64,
+    ) -> Result<Vec<Record>, StorageError> {
+        let tenant = self.tenant_rule(ctx)?;
+        let mut chain = Vec::new();
+        let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::from([id]);
+        let mut cursor = id;
+        loop {
+            let Some(row) = self.get_async(ctx, &tenant, Value::Int(cursor)).await? else {
+                break; // dangling id: the chain ends here
+            };
+            let Some(parent) = row.get(parent_column).and_then(Value::as_i64) else {
+                break; // a root
+            };
+            if !seen.insert(parent) {
+                return Err(hierarchy_cycle(parent_column));
+            }
+            match self.get_async(ctx, &tenant, Value::Int(parent)).await? {
+                Some(parent_row) => chain.push(parent_row),
+                None => break, // dangling parent
+            }
+            cursor = parent;
+        }
+        chain.reverse();
+        Ok(chain)
     }
 
     // ---- async implementations ----------------------------------------------
@@ -638,6 +800,48 @@ impl ElasticRepo {
             )));
         }
         Ok(body.get("count").and_then(Json::as_u64).unwrap_or(0))
+    }
+
+    /// `_search` with `size: 1` and `track_total_hits: false` — ES
+    /// returns one hit instead of counting the whole set.
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        if let Some(filter) = &filter {
+            filter.validate(&self.schema)?;
+        }
+        let tenant = self.tenant_rule(ctx)?;
+        let query = match self.combined_query(ctx, &tenant, filter.as_ref())? {
+            Some(query) => query,
+            None => return Ok(false),
+        };
+        let (status, body) = self
+            .call(
+                reqwest::Method::POST,
+                &format!("/{}/_search", self.index()),
+                Some(json!({
+                    "query": query,
+                    "size": 1,
+                    "track_total_hits": false,
+                })),
+            )
+            .await?;
+        // A missing index is an empty table.
+        if status == 404 {
+            return Ok(false);
+        }
+        if status != 200 {
+            return Err(StorageError::Backend(format!(
+                "elasticsearch exists failed ({status}): {body}"
+            )));
+        }
+        Ok(body
+            .get("hits")
+            .and_then(|hits| hits.get("hits"))
+            .and_then(Json::as_array)
+            .is_some_and(|hits| !hits.is_empty()))
     }
 
     async fn create_async(&self, ctx: &QueryCtx, row: Record) -> Result<Record, StorageError> {
@@ -1021,9 +1225,34 @@ impl ElasticRepo {
     }
 }
 
+impl RecursiveCte for ElasticRepo {
+    fn descendants<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        root: i64,
+        max_depth: Option<u32>,
+    ) -> RepoFuture<'a, Vec<(Record, u32)>> {
+        Box::pin(self.descendants_async(ctx, parent_column, root, max_depth))
+    }
+
+    fn ancestors<'a>(
+        &'a self,
+        ctx: &'a QueryCtx,
+        parent_column: &'a str,
+        id: i64,
+    ) -> RepoFuture<'a, Vec<Record>> {
+        Box::pin(self.ancestors_async(ctx, parent_column, id))
+    }
+}
+
 impl Repository for ElasticRepo {
     fn schema(&self) -> &Schema {
         &self.schema
+    }
+
+    fn recursive_cte(&self) -> Option<&dyn RecursiveCte> {
+        Some(self)
     }
 
     fn get(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, Option<Record>> {
@@ -1041,6 +1270,10 @@ impl Repository for ElasticRepo {
         Box::pin(async move { self.count_async(&ctx, filter).await })
     }
 
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
+    }
+
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.create_async(&ctx, row).await })
     }
@@ -1055,6 +1288,17 @@ impl Repository for ElasticRepo {
 
     fn upsert(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         Box::pin(async move { self.upsert_async(&ctx, row).await })
+    }
+
+    fn batch_upsert(&self, ctx: QueryCtx, rows: Vec<Record>) -> RepoFuture<'_, Vec<Record>> {
+        Box::pin(async move {
+            let mut stored = Vec::with_capacity(rows.len());
+            for row in rows {
+                stored.push(self.upsert_async(&ctx, row).await?);
+            }
+            self.audit(&ctx, AuditAction::BatchUpsert, None);
+            Ok(stored)
+        })
     }
 
     fn delete(&self, ctx: QueryCtx, id: Value) -> RepoFuture<'_, ()> {

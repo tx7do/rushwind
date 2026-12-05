@@ -110,6 +110,19 @@ impl Repository for ObservedRepo {
         )
     }
 
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        let span = self.span("exists");
+        let span_for_record = span.clone();
+        Box::pin(
+            async move {
+                let outcome = self.inner.exists(ctx, filter).await;
+                span_for_record.record("outcome", label(&outcome));
+                outcome
+            }
+            .instrument(span),
+        )
+    }
+
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {
         let span = self.span("create");
         let span_for_record = span.clone();

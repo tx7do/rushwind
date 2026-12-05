@@ -13,11 +13,19 @@
 //! | method + path | behavior |
 //! |:---|:---|
 //! | `GET /` | list — query vocabulary below |
+//! | `GET /count` | count of matching rows (`filter`) |
+//! | `GET /exists` | whether any row matches (`filter`) |
 //! | `POST /` | create — JSON object body, schema-validated |
+//! | `POST /batch` | create many — JSON array, all-or-nothing |
 //! | `GET /{id}` | point read |
 //! | `PATCH /{id}` | update by patch |
 //! | `PUT /{id}` | upsert |
+//! | `PUT /batch` | upsert many — JSON array, engine's own batch path |
 //! | `DELETE /{id}` | delete |
+//!
+//! Both batch routes cap the array at [`MAX_BATCH`]; each row is
+//! validated exactly as its single-row counterpart is, so a bad row
+//! rejects the whole request before anything reaches the engine.
 //!
 //! # The list-query vocabulary
 //!
@@ -62,7 +70,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 
@@ -75,12 +83,19 @@ use rushwind_storage_proto::wire::list_query_from_json;
 /// The per-request viewer policy: headers in, tenancy scope out.
 pub type ViewerFn = Arc<dyn Fn(&HeaderMap) -> Viewer + Send + Sync>;
 
+/// The most rows one batch request may carry. Matches the contract's
+/// [`MAX_LIMIT`](rushwind_storage::MAX_LIMIT) so a batch's result fits
+/// one page.
+pub const MAX_BATCH: usize = rushwind_storage::MAX_LIMIT as usize;
+
 /// The CRUD endpoint surface bound to one repository.
 #[derive(Clone)]
 pub struct CrudApi {
     repo: Arc<dyn Repository>,
     viewer: Option<ViewerFn>,
     auditor: Option<Arc<dyn Auditor>>,
+    /// The hierarchy column the tree routes walk, when mounted.
+    parent_column: Option<String>,
 }
 
 impl CrudApi {
@@ -95,6 +110,7 @@ impl CrudApi {
             repo,
             viewer: None,
             auditor: None,
+            parent_column: None,
         }
     }
 
@@ -112,10 +128,26 @@ impl CrudApi {
         self
     }
 
+    /// Mounts the hierarchy routes on `parent_column` (the tree's own
+    /// [`PARENT_COLUMN`](rushwind_storage::tree_path::PARENT_COLUMN) by
+    /// convention). Without it the routes answer 501; with it on an
+    /// engine carrying no
+    /// [`RecursiveCte`](rushwind_storage::RecursiveCte) face they answer
+    /// 501 too, so a client can probe rather than guess.
+    pub fn with_hierarchy(mut self, parent_column: impl Into<String>) -> Self {
+        self.parent_column = Some(parent_column.into());
+        self
+    }
+
     /// The mounted CRUD router; nest it under your API prefix.
     pub fn router(self) -> Router {
         Router::new()
             .route("/", get(list).post(create))
+            .route("/count", get(count))
+            .route("/exists", get(exists))
+            .route("/batch", post(batch_create).put(batch_upsert))
+            .route("/{id}/descendants", get(descendants))
+            .route("/{id}/ancestors", get(ancestors))
             .route(
                 "/{id}",
                 get(get_one).patch(update).put(upsert).delete(delete_one),
@@ -212,6 +244,202 @@ async fn list(
                 })),
             )
                 .into_response()
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+/// The hierarchy face, or the 501 explaining why it is missing.
+fn hierarchy<'a>(
+    api: &'a CrudApi,
+) -> Result<(&'a str, &'a dyn rushwind_storage::RecursiveCte), Response> {
+    let column = api
+        .parent_column
+        .as_deref()
+        .ok_or_else(|| error_response(StorageError::Unsupported("hierarchy routes not mounted".into())))?;
+    let face = api.repo.recursive_cte().ok_or_else(|| {
+        error_response(StorageError::Unsupported(
+            "the engine carries no recursive-CTE face".into(),
+        ))
+    })?;
+    Ok((column, face))
+}
+
+async fn descendants(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(id) = parse_id(&id) else {
+        return error_response(StorageError::InvalidQuery("the id must be an integer".into()));
+    };
+    let (column, face) = match hierarchy(&api) {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    let max_depth = match params.get("maxDepth") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(depth) => Some(depth),
+            Err(_) => {
+                return error_response(StorageError::InvalidQuery(
+                    "maxDepth must be a non-negative integer".into(),
+                ))
+            }
+        },
+        None => None,
+    };
+    let ctx = api.ctx(api.viewer(&headers));
+    match face.descendants(&ctx, column, id, max_depth).await {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({
+                "items": rows
+                    .iter()
+                    .map(|(row, depth)| json!({ "depth": depth, "row": json::record_to_json(row) }))
+                    .collect::<Vec<_>>(),
+            })),
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn ancestors(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(id) = parse_id(&id) else {
+        return error_response(StorageError::InvalidQuery("the id must be an integer".into()));
+    };
+    let (column, face) = match hierarchy(&api) {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    let ctx = api.ctx(api.viewer(&headers));
+    match face.ancestors(&ctx, column, id).await {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({
+                "items": rows.iter().map(json::record_to_json).collect::<Vec<_>>(),
+            })),
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// Parses the optional `filter` parameter into a validated filter.
+fn filter_of(
+    params: &HashMap<String, String>,
+    schema: &rushwind_storage::Schema,
+) -> Result<Option<FilterExpr>, StorageError> {
+    let Some(raw) = params.get("filter") else {
+        return Ok(None);
+    };
+    let filter = FilterExpr::from_aip(raw)?;
+    filter.validate(schema)?;
+    Ok(Some(filter))
+}
+
+async fn count(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let filter = match filter_of(&params, api.repo.schema()) {
+        Ok(filter) => filter,
+        Err(error) => return error_response(error),
+    };
+    match api.repo.count(api.ctx(api.viewer(&headers)), filter).await {
+        Ok(total) => (StatusCode::OK, Json(json!({ "count": total }))).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn exists(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let filter = match filter_of(&params, api.repo.schema()) {
+        Ok(filter) => filter,
+        Err(error) => return error_response(error),
+    };
+    match api.repo.exists(api.ctx(api.viewer(&headers)), filter).await {
+        Ok(found) => (StatusCode::OK, Json(json!({ "exists": found }))).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// Decodes a batch body: a JSON array, each element validated exactly
+/// like a single write. Nothing reaches the engine until the whole
+/// array parses, so a bad row is a clean 400 instead of a partial
+/// write.
+fn batch_rows(
+    api: &CrudApi,
+    viewer: &Viewer,
+    body: &serde_json::Value,
+) -> Result<Vec<Record>, StorageError> {
+    let Some(array) = body.as_array() else {
+        return Err(StorageError::InvalidQuery(
+            "batch body must be a JSON array".into(),
+        ));
+    };
+    if array.is_empty() {
+        return Err(StorageError::InvalidQuery("batch body is empty".into()));
+    }
+    if array.len() > MAX_BATCH {
+        return Err(StorageError::InvalidQuery(format!(
+            "batch carries {} rows, the limit is {MAX_BATCH}",
+            array.len()
+        )));
+    }
+    let mut rows = Vec::with_capacity(array.len());
+    for raw in array {
+        let row = json::record_from_json(raw, api.repo.schema())?;
+        api.check_payload(viewer, &row)?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+async fn batch_create(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let viewer = api.viewer(&headers);
+    let rows = match batch_rows(&api, &viewer, &body) {
+        Ok(rows) => rows,
+        Err(error) => return error_response(error),
+    };
+    match api.repo.batch_create(api.ctx(viewer), rows).await {
+        Ok(stored) => {
+            let items: Vec<serde_json::Value> =
+                stored.iter().map(json::record_to_json).collect();
+            (StatusCode::CREATED, Json(json!({ "items": items }))).into_response()
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+async fn batch_upsert(
+    State(api): State<CrudApi>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let viewer = api.viewer(&headers);
+    let rows = match batch_rows(&api, &viewer, &body) {
+        Ok(rows) => rows,
+        Err(error) => return error_response(error),
+    };
+    match api.repo.batch_upsert(api.ctx(viewer), rows).await {
+        Ok(stored) => {
+            let items: Vec<serde_json::Value> =
+                stored.iter().map(json::record_to_json).collect();
+            (StatusCode::OK, Json(json!({ "items": items }))).into_response()
         }
         Err(error) => error_response(error),
     }
@@ -343,6 +571,14 @@ fn parse_id(raw: &str) -> Option<i64> {
     raw.parse::<i64>().ok()
 }
 
+/// Maps a contract error onto its HTTP answer.
+///
+/// `Backend` carries the engine's own error text verbatim and the body
+/// is returned to the client unchanged — deliberately, since the driver
+/// message is what makes a 500 actionable. It does mean internal detail
+/// (host names, constraint names, sometimes a query fragment) is
+/// visible to callers; put the edge behind a gateway if that is too
+/// much.
 fn error_response(error: StorageError) -> Response {
     let status = match &error {
         StorageError::NotFound => StatusCode::NOT_FOUND,

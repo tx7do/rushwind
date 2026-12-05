@@ -122,3 +122,56 @@ impl<T> NowOrNever for rushwind_oss::BoxFuture<'_, Result<T, StorageError>> {
         }
     }
 }
+
+/// A one-shot TCP responder: accepts a single connection, reads the
+/// request head, and answers with `status`.
+async fn one_shot(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        stream
+            .write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        head
+    });
+    (format!("127.0.0.1:{}", addr.port()), handle)
+}
+
+#[tokio::test]
+async fn health_check_probes_the_bucket_with_a_signed_head() {
+    let (addr, server) = one_shot("200 OK").await;
+    let mut cfg = config();
+    cfg.endpoint = addr;
+    let storage = S3Storage::new(cfg).unwrap();
+    storage.health_check().await.expect("a 200 reads healthy");
+
+    let head = server.await.unwrap();
+    assert!(
+        head.starts_with("HEAD /bucket"),
+        "the probe is a head-bucket: {head}"
+    );
+    assert!(
+        head.contains("X-Amz-Signature="),
+        "the probe carries a signature: {head}"
+    );
+}
+
+#[tokio::test]
+async fn health_check_surfaces_a_bucket_error() {
+    let (addr, server) = one_shot("403 Forbidden").await;
+    let mut cfg = config();
+    cfg.endpoint = addr;
+    let storage = S3Storage::new(cfg).unwrap();
+    let err = storage.health_check().await.unwrap_err();
+    assert!(
+        matches!(err, StorageError::Failed(ref m) if m.contains("403")),
+        "{err:?}"
+    );
+    server.await.unwrap();
+}

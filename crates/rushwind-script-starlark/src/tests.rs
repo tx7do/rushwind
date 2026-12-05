@@ -290,18 +290,80 @@ async fn script_defined_globals_read_back() {
     );
 }
 
+fn double_host() -> rushwind_script::HostFunction {
+    Arc::new(|args: &[ScriptValue]| -> BoxFuture<'static, Result<ScriptValue, ScriptError>> {
+        let value = match args.first() {
+            Some(ScriptValue::Int(value)) => *value,
+            _ => 0,
+        };
+        Box::pin(async move { Ok(ScriptValue::Int(value * 2)) })
+    })
+}
+
 #[tokio::test]
-async fn host_functions_are_rejected() {
+async fn a_host_function_is_callable_from_a_script() {
     let engine = engine().await;
-    let host: rushwind_script::HostFunction = Arc::new(
-        |_args: &[ScriptValue]| -> BoxFuture<'static, Result<ScriptValue, ScriptError>> {
-            Box::pin(async { Ok(ScriptValue::Null) })
-        },
+    engine.register_function("double", double_host()).expect("registers");
+    engine
+        .load_string("m", "answer = double(21)")
+        .await
+        .expect("loads");
+    engine.execute().await.expect("runs");
+    assert_eq!(engine.get_global("answer").expect("answer"), ScriptValue::Int(42));
+}
+
+#[tokio::test]
+async fn a_later_registration_replaces_the_earlier_one() {
+    let engine = engine().await;
+    engine.register_function("double", double_host()).expect("registers");
+    engine
+        .register_function(
+            "double",
+            Arc::new(|_: &[ScriptValue]| -> BoxFuture<'static, Result<ScriptValue, ScriptError>> {
+                Box::pin(async { Ok(ScriptValue::Int(0)) })
+            }),
+        )
+        .expect("re-registers");
+    engine
+        .load_string("m", "answer = double(21)")
+        .await
+        .expect("loads");
+    engine.execute().await.expect("runs");
+    assert_eq!(engine.get_global("answer").expect("answer"), ScriptValue::Int(0));
+}
+
+#[tokio::test]
+async fn a_host_error_fails_the_run() {
+    let engine = engine().await;
+    engine
+        .register_function(
+            "boom",
+            Arc::new(|_: &[ScriptValue]| -> BoxFuture<'static, Result<ScriptValue, ScriptError>> {
+                Box::pin(async { Err(ScriptError::Failed("kaboom".to_string())) })
+            }),
+        )
+        .expect("registers");
+    engine
+        .load_string("m", "answer = boom()")
+        .await
+        .expect("loads");
+    let err = engine.execute().await.expect_err("refuses");
+    assert!(err.to_string().contains("kaboom"), "{err}");
+}
+
+#[tokio::test]
+async fn a_host_function_survives_a_call_function_run() {
+    let engine = engine().await;
+    engine.register_function("double", double_host()).expect("registers");
+    engine
+        .load_string("m", "def twice(x):\n    return double(x)")
+        .await
+        .expect("loads");
+    engine.execute().await.expect("runs");
+    assert_eq!(
+        engine.call_function("twice", &[ScriptValue::Int(5)]).await.expect("calls"),
+        ScriptValue::Int(10)
     );
-    assert!(matches!(
-        engine.register_function("h", host),
-        Err(ScriptError::Failed(msg)) if msg.contains("starlark engine")
-    ));
 }
 
 #[tokio::test]
@@ -591,10 +653,113 @@ async fn probes_offer_the_full_capability_set() {
 }
 
 #[tokio::test]
-async fn probes_refuse_the_absent_capabilities() {
+async fn probes_offer_the_optional_capabilities() {
     let engine: Arc<dyn ScriptEngine> = factory().expect("engine");
-    assert!(engine.clone().as_sandbox_configurator().is_none());
-    assert!(engine.clone().as_runtime_hook_registrar().is_none());
-    assert!(engine.clone().as_sync_executor().is_none());
-    assert!(engine.as_quota_controller().is_none());
+    assert!(engine.clone().as_sandbox_configurator().is_some());
+    assert!(engine.clone().as_runtime_hook_registrar().is_some());
+    assert!(engine.clone().as_sync_executor().is_some());
+    assert!(engine.as_quota_controller().is_some());
+}
+
+#[tokio::test]
+async fn the_new_faces_are_all_offered() {
+    let engine = factory().expect("engine");
+    assert!(engine.clone().as_sandbox_configurator().is_some());
+    assert!(engine.clone().as_runtime_hook_registrar().is_some());
+    assert!(engine.clone().as_sync_executor().is_some());
+    assert!(engine.as_quota_controller().is_some());
+}
+
+#[tokio::test]
+async fn sync_execution_runs_the_loaded_script() {
+    let engine = engine().await;
+    engine.load_string("m", "x = 7").await.expect("load");
+    let sync = engine.clone().as_sync_executor().expect("sync face");
+    assert_eq!(sync.execute_sync().await.expect("run"), ScriptValue::Null);
+    assert_eq!(
+        engine.get_global("x").expect("global"),
+        ScriptValue::Int(7)
+    );
+}
+
+#[tokio::test]
+async fn a_narrowed_dialect_drops_definitions() {
+    let engine = factory().expect("engine");
+    engine
+        .clone()
+        .as_sandbox_configurator()
+        .expect("sandbox face")
+        .set_open_libs(&["lambda"]);
+    engine.init().await.expect("init");
+    // `def` is switched off in the dialect, so the parse fails at run.
+    engine
+        .load_string("a", "def f():\n  return 1\n")
+        .await
+        .expect("queue");
+    assert!(matches!(engine.execute().await, Err(ScriptError::Failed(_))));
+
+    // The lambda form is the one the allow-list kept.
+    let fresh = factory().expect("engine");
+    fresh
+        .clone()
+        .as_sandbox_configurator()
+        .expect("sandbox face")
+        .set_open_libs(&["lambda"]);
+    fresh.init().await.expect("init");
+    fresh.load_string("b", "g = lambda: 1").await.expect("queue");
+    fresh.execute().await.expect("lambda parses");
+}
+
+#[tokio::test]
+async fn an_empty_open_lib_list_restores_the_standard_dialect() {
+    let engine = factory().expect("engine");
+    let sandbox = engine.clone().as_sandbox_configurator().expect("sandbox face");
+    sandbox.set_open_libs(&["lambda"]);
+    sandbox.set_open_libs(&[]);
+    engine.init().await.expect("init");
+    engine.load_string("a", "def f():\n  return 1\n").await.expect("load");
+    engine.execute().await.expect("standard dialect runs def");
+}
+
+#[tokio::test]
+async fn an_exhausted_tick_budget_answers_quota_exceeded() {
+    let engine = engine().await;
+    engine
+        .load_string("m", "x = [i for i in range(100000)]")
+        .await
+        .expect("load");
+    engine
+        .clone()
+        .as_quota_controller()
+        .expect("quota face")
+        .set_quota(Quota {
+            timeout: None,
+            max_instructions: Some(10),
+        });
+    assert!(matches!(
+        engine.execute().await,
+        Err(ScriptError::QuotaExceeded)
+    ));
+}
+
+#[tokio::test]
+async fn hooks_registered_before_a_run_fire_once() {
+    let engine = engine().await;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    engine
+        .clone()
+        .as_runtime_hook_registrar()
+        .expect("hook face")
+        .add_runtime_hook(Arc::new(move || {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }))
+        .expect("register hook");
+    engine.load_string("m", "x = 1").await.expect("load");
+    engine.execute().await.expect("run");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

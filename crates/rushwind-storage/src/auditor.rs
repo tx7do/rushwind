@@ -15,6 +15,8 @@ pub enum AuditAction {
     Update,
     /// An insert-or-update.
     Upsert,
+    /// A batch insert-or-update.
+    BatchUpsert,
     /// A delete by primary key.
     Delete,
     /// A point read.
@@ -31,6 +33,7 @@ impl AuditAction {
             AuditAction::BatchCreate => "batch_create",
             AuditAction::Update => "update",
             AuditAction::Upsert => "upsert",
+            AuditAction::BatchUpsert => "batch_upsert",
             AuditAction::Delete => "delete",
             AuditAction::Get => "get",
             AuditAction::List => "list",

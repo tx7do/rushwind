@@ -2,6 +2,21 @@
 
 use std::cmp::Ordering;
 
+/// Parses a boolean from its textual forms, case-insensitively.
+///
+/// `true`/`1`/`yes`/`on` are true and `false`/`0`/`no`/`off` are false;
+/// anything else is `None`, so an engine turns a garbled boolean into a
+/// backend fault rather than a silent truthy — `"false" != "x"` reads
+/// every unexpected literal as true, which is how `"0"` and `"no"` used
+/// to come back as `true`.
+pub fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// A dynamically typed scalar value.
 ///
 /// The contract deals in rows that are not known at compile time (filters,
@@ -209,6 +224,28 @@ impl<T: Into<Value>> From<Option<T>> for Value {
         match v {
             Some(v) => v.into(),
             None => Value::Null,
+        }
+    }
+}
+
+#[cfg(test)]
+mod parse_bool_tests {
+    use super::parse_bool;
+
+    #[test]
+    fn every_textual_form_maps_to_its_boolean() {
+        for text in ["true", "TRUE", "True", "1", "yes", "on", " 1 "] {
+            assert_eq!(parse_bool(text), Some(true), "{text}");
+        }
+        for text in ["false", "FALSE", "0", "no", "off", " 0 "] {
+            assert_eq!(parse_bool(text), Some(false), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unexpected_literal_is_none() {
+        for text in ["maybe", "2", "", "falsch", "y"] {
+            assert_eq!(parse_bool(text), None, "{text}");
         }
     }
 }

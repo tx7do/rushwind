@@ -68,6 +68,16 @@ use tokio_util::sync::CancellationToken;
 
 /// The fixed subscription name every consumer registers with.
 const SUBSCRIPTION_NAME: &str = "my-subscription";
+/// The reply-topic prefix request-reply mints per call.
+const REQUEST_REPLY_PREFIX: &str = "rushwind-request-reply-";
+/// The property carrying the reply topic — Pulsar's own `reply_to`
+/// convention.
+const REPLY_TO_HEADER: &str = "reply_to";
+/// Mints a per-call reply topic suffix (process id + a counter — the
+/// topics only need to be unique among live callers of one process).
+fn uuid_like() -> String {
+    rushwind_broker::request_id()
+}
 
 /// Wraps a pulsar-rs error as a broker failure.
 fn pulsar_err(error: pulsar::Error) -> BrokerError {
@@ -287,6 +297,71 @@ impl Broker for PulsarBroker {
                 .await
                 .map_err(pulsar_err)?;
             Ok(())
+        })
+    }
+
+    /// Pulsar request-reply over the native `reply_to` property: a
+    /// per-call reply topic is subscribed first (exclusive consumer,
+    /// random subscription name so concurrent callers never siphon each
+    /// other's answer), the request carries it in `reply_to`, and the
+    /// first reply settles the call. The consumer closes on every exit.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            if !self.inner.connected.load(Ordering::SeqCst) {
+                return Err(BrokerError::NotConnected);
+            }
+            let client = match self.inner.client.lock().await.clone() {
+                Some(client) => client,
+                None => return Err(BrokerError::NotConnected),
+            };
+            let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", uuid_like());
+            let mut consumer: pulsar::consumer::Consumer<Vec<u8>, pulsar::TokioExecutor> = client
+                .consumer()
+                .with_topic(reply_topic.clone())
+                .with_subscription_type(pulsar::SubType::Exclusive)
+                .with_subscription(reply_topic.clone())
+                .build()
+                .await
+                .map_err(pulsar_err)?;
+
+            let outcome = async {
+                let mut headers = message.headers;
+                headers.insert(REPLY_TO_HEADER.to_string(), reply_topic.clone());
+                let record = pulsar::producer::Message {
+                    payload: message.payload,
+                    properties: headers,
+                    partition_key: if message.key.is_empty() {
+                        None
+                    } else {
+                        Some(message.key)
+                    },
+                    ..Default::default()
+                };
+                let mut guard = self.inner.producer.lock().await;
+                let Some(producer) = guard.as_mut() else {
+                    return Err(BrokerError::NotConnected);
+                };
+                producer
+                    .send_non_blocking(topic, record)
+                    .await
+                    .map_err(pulsar_err)?
+                    .await
+                    .map_err(pulsar_err)?;
+                match consumer.try_next().await {
+                    Ok(Some(record)) => Ok(to_event(&record).message().clone()),
+                    Ok(None) => Err(BrokerError::Failed(
+                        "pulsar request: the reply consumer ended".to_string(),
+                    )),
+                    Err(error) => Err(pulsar_err(error)),
+                }
+            }
+            .await;
+            let _ = consumer.close().await;
+            outcome
         })
     }
 

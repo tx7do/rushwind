@@ -7,6 +7,13 @@
 //! The design is transport-agnostic: [`Retrier::execute`] wraps any
 //! fallible async closure, composing with circuit breakers, rate
 //! limiters, and any I/O operation.
+//!
+//! [`Retrier::execute_with_hint`] adds the adaptive half: the caller's
+//! predicate may answer [`RetryHint::RetryAfter`] with a delay the
+//! error itself names (a `Retry-After` header, a server hint). The
+//! hint acts as a floor — it lengthens the wait but never shortens it
+//! below the configured backoff — and is charged against the
+//! total-timeout budget like any computed delay.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -75,9 +82,12 @@ impl Backoff {
                 max,
             } => {
                 let factor = if factor > 0.0 { factor } else { 2.0 };
-                let millis = initial.as_millis() as f64 * factor.powi(attempt as i32);
-                let capped = millis.min(max.as_millis() as f64);
-                Duration::from_millis(capped as u64)
+                // Nanoseconds, not milliseconds: a sub-millisecond
+                // `initial` or `max` would otherwise truncate to zero
+                // and the backoff would collapse to no wait at all.
+                let nanos = initial.as_nanos() as f64 * factor.powi(attempt as i32);
+                let capped = nanos.min(max.as_nanos() as f64);
+                Duration::from_nanos(capped as u64)
             }
         }
     }
@@ -98,7 +108,6 @@ pub enum Jitter {
 }
 
 impl Jitter {
-    /// Applies the strategy to a computed delay.
     /// Applies the strategy to a computed delay (public for the
     /// conformance suite).
     pub fn apply(&self, delay: Duration) -> Duration {
@@ -108,14 +117,35 @@ impl Jitter {
         let mut bytes = [0u8; 8];
         let _ = getrandom::fill(&mut bytes);
         let uniform = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;
-        let millis = delay.as_millis() as f64;
+        // Nanoseconds again: a millisecond-wide delay under `Full`
+        // would otherwise round to zero most of the time.
+        let nanos = delay.as_nanos() as f64;
         let jittered = match self {
-            Jitter::None => millis,
-            Jitter::Full => millis * uniform,
-            Jitter::Equal => millis * (0.5 + 0.5 * uniform),
+            Jitter::None => nanos,
+            Jitter::Full => nanos * uniform,
+            Jitter::Equal => nanos * (0.5 + 0.5 * uniform),
         };
-        Duration::from_millis(jittered as u64)
+        Duration::from_nanos(jittered as u64)
     }
+}
+
+/// What the caller's predicate decides about a failed attempt.
+///
+/// The plain [`Retrier::execute`] only distinguishes retry from
+/// give-up; this adds the third answer a rate-limited or
+/// server-instructed failure needs: retry, but after a delay the error
+/// itself names rather than the configured backoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryHint {
+    /// Retry after the configured backoff.
+    Retry,
+    /// Retry after this delay — a `Retry-After` header or a
+    /// server-supplied hint. Still bounded by the attempt count and
+    /// the total-timeout budget, and never shorter than the configured
+    /// backoff for the same attempt.
+    RetryAfter(Duration),
+    /// Stop now; the error surfaces unchanged.
+    GiveUp,
 }
 
 /// The retry configuration.
@@ -187,13 +217,42 @@ impl Retrier {
         F: FnMut() -> Fut,
         Fut: Future<Output = std::result::Result<T, E>>,
     {
+        self.execute_with_hint(|error| {
+            if is_retryable(error) {
+                RetryHint::Retry
+            } else {
+                RetryHint::GiveUp
+            }
+        }, f)
+        .await
+    }
+
+    /// Executes the fallible closure, letting `hint` choose per error
+    /// between the configured backoff, an error-supplied delay, and
+    /// giving up.
+    ///
+    /// A [`RetryHint::RetryAfter`] delay never undercuts the
+    /// configured backoff for the same attempt (the server hint is a
+    /// floor to respect, not a licence to hammer), and it is charged
+    /// against the total-timeout budget exactly like a computed delay.
+    pub async fn execute_with_hint<F, Fut, T, E>(
+        &self,
+        hint: impl Fn(&E) -> RetryHint,
+        f: F,
+    ) -> Result<T, RetryError<E>>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = std::result::Result<T, E>>,
+    {
         let started = std::time::Instant::now();
         let mut f = f;
         let mut last_error: Option<E> = None;
+        // The delay the previous failure asked for, if any.
+        let mut carried: Option<Duration> = None;
 
         for attempt in 0..self.max_attempts {
             if attempt > 0 {
-                let delay = self.jitter.apply(self.backoff.delay(attempt - 1));
+                let delay = self.jitter.apply(self.hinted_delay(attempt - 1, carried));
                 if let Some(budget) = self.max_total_wait {
                     if started.elapsed() + delay >= budget {
                         return Err(RetryError::Timeout);
@@ -205,9 +264,12 @@ impl Retrier {
             match f().await {
                 Ok(value) => return Ok(value),
                 Err(e) => {
-                    if !is_retryable(&e) {
-                        return Err(RetryError::MaxAttempts(e));
-                    }
+                    let asked = match hint(&e) {
+                        RetryHint::GiveUp => return Err(RetryError::MaxAttempts(e)),
+                        RetryHint::Retry => None,
+                        RetryHint::RetryAfter(delay) => Some(delay),
+                    };
+                    carried = asked;
                     if let Some(budget) = self.max_total_wait {
                         if started.elapsed() >= budget {
                             return Err(RetryError::Timeout);
@@ -221,5 +283,15 @@ impl Retrier {
         Err(RetryError::MaxAttempts(
             last_error.expect("at least one attempt must have run"),
         ))
+    }
+
+    /// The delay before a retry: the configured backoff, raised to the
+    /// previous failure's hint when that hint is longer.
+    fn hinted_delay(&self, attempt: u32, asked: Option<Duration>) -> Duration {
+        let configured = self.backoff.delay(attempt);
+        match asked {
+            Some(asked) if asked > configured => asked,
+            _ => configured,
+        }
     }
 }

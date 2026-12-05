@@ -216,7 +216,37 @@ async fn probes_offer_the_full_capability_set() {
     assert!(engine.clone().as_module_registrar().is_some());
     assert!(engine.clone().as_watcher().is_some());
     assert!(engine.clone().as_sandbox_configurator().is_none());
-    assert!(engine.clone().as_runtime_hook_registrar().is_none());
-    assert!(engine.clone().as_sync_executor().is_none());
+    assert!(engine.clone().as_runtime_hook_registrar().is_some());
+    assert!(engine.clone().as_sync_executor().is_some());
     assert!(engine.as_quota_controller().is_none());
+}
+
+#[tokio::test]
+async fn sync_execution_evaluates_the_loaded_expression() {
+    let engine = engine().await;
+    engine.load_string("m", "1 + 2").await.expect("load");
+    let sync = engine.clone().as_sync_executor().expect("sync face");
+    assert_eq!(sync.execute_sync().await.expect("run"), ScriptValue::Int(3));
+}
+
+#[tokio::test]
+async fn hooks_registered_before_a_run_fire_once() {
+    let engine = engine().await;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    engine
+        .clone()
+        .as_runtime_hook_registrar()
+        .expect("hook face")
+        .add_runtime_hook(Arc::new(move || {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }))
+        .expect("register hook");
+    engine.load_string("m", "1").await.expect("load");
+    engine.execute().await.expect("run");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

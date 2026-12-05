@@ -97,6 +97,96 @@ pub enum DistanceMetric {
     Dot,
 }
 
+/// A payload (metadata) predicate narrowing a search before the
+/// nearest-neighbor ranking runs.
+///
+/// The filter is evaluated over the point's payload — the arbitrary
+/// JSON document stored beside its vector — not over schema columns:
+/// vector collections are schemaless by nature. Every engine that
+/// carries a payload applies the filter *before* `top_k` truncation,
+/// so a narrow filter does not lose hits to out-of-scope neighbors.
+///
+/// The subset is the one every payload-capable engine renders natively
+/// (Qdrant's `filter`, Milvus's boolean expressions, Weaviate's
+/// `where`): equality, set membership, numeric/lexical ranges and
+/// existence, combined with `All`/`Any`/`Not`. Absent keys never
+/// satisfy a positive leaf (they are not "equal to" anything), so
+/// [`PayloadFilter::Exists`] is how a caller demands presence.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PayloadFilter {
+    /// The payload key equals the value.
+    Eq {
+        /// The payload key (dotted paths are engine-defined).
+        key: String,
+        /// The compared value.
+        value: PayloadValue,
+    },
+    /// The payload key is one of the values.
+    In {
+        /// The payload key.
+        key: String,
+        /// The candidate set.
+        values: Vec<PayloadValue>,
+    },
+    /// The payload key is a number or string within the inclusive
+    /// bounds; `None` leaves that side open.
+    Range {
+        /// The payload key.
+        key: String,
+        /// The inclusive lower bound.
+        low: Option<PayloadValue>,
+        /// The inclusive upper bound.
+        high: Option<PayloadValue>,
+    },
+    /// The payload carries the key (any value, nulls included).
+    Exists {
+        /// The payload key.
+        key: String,
+    },
+    /// Every child holds.
+    All(Vec<PayloadFilter>),
+    /// Any child holds.
+    Any(Vec<PayloadFilter>),
+    /// The child does not hold.
+    Not(Box<PayloadFilter>),
+}
+
+impl PayloadFilter {
+    /// The filter's leaf count — the budget engines may charge
+    /// against (a runaway `All` chain is a query-author mistake).
+    pub fn leaf_count(&self) -> usize {
+        match self {
+            PayloadFilter::Eq { .. }
+            | PayloadFilter::In { .. }
+            | PayloadFilter::Range { .. }
+            | PayloadFilter::Exists { .. } => 1,
+            PayloadFilter::All(children) | PayloadFilter::Any(children) => {
+                children.iter().map(PayloadFilter::leaf_count).sum()
+            }
+            PayloadFilter::Not(child) => child.leaf_count(),
+        }
+    }
+}
+
+/// A point's payload — the metadata document stored beside its
+/// vector, as an ordered key→value map.
+///
+/// Deliberately not `serde_json::Value`: the contract stays
+/// dependency-free, and a flat-ish map is all a filter can address
+/// anyway.
+pub type Payload = std::collections::BTreeMap<String, PayloadValue>;
+
+/// A payload value a filter compares against.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PayloadValue {
+    /// A string.
+    Text(String),
+    /// A number.
+    Number(f64),
+    /// A boolean.
+    Bool(bool),
+}
+
 /// A unified vector search request.
 ///
 /// `field` names the vector column inside the collection (a schema may
@@ -112,6 +202,9 @@ pub struct VectorQuery {
     pub top_k: usize,
     /// The metric to rank by.
     pub metric: DistanceMetric,
+    /// The payload predicate narrowing the candidates, applied before
+    /// `top_k` truncation. `None` searches the whole collection.
+    pub filter: Option<PayloadFilter>,
 }
 
 impl VectorQuery {
@@ -122,7 +215,14 @@ impl VectorQuery {
             vector,
             top_k,
             metric: DistanceMetric::Cosine,
+            filter: None,
         }
+    }
+
+    /// Narrows the search to payloads satisfying `filter`.
+    pub fn with_filter(mut self, filter: PayloadFilter) -> Self {
+        self.filter = Some(filter);
+        self
     }
 
     /// Overrides the metric (cosine by default).
@@ -188,6 +288,26 @@ pub trait VectorIndex: Send + Sync {
         field: &'a str,
         vector: &'a [f32],
     ) -> BoxFuture<'a, Result<(), VectorError>>;
+
+    /// Upserts like [`VectorIndex::upsert`], additionally storing
+    /// `payload` — the metadata document [`PayloadFilter`] predicates
+    /// read.
+    ///
+    /// The default forwards to `upsert` and drops the payload, so an
+    /// engine without a payload face keeps compiling; such an engine
+    /// must reject filtered searches itself rather than silently
+    /// ignoring a filter (see the per-engine notes).
+    fn upsert_with_payload<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+        payload: &'a Payload,
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        let _ = payload;
+        self.upsert(collection, id, field, vector)
+    }
 
     /// Searches `collection` by the query: the `top_k` nearest vectors
     /// under the query's metric, scores bigger-first.

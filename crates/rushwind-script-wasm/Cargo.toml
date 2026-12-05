@@ -12,7 +12,10 @@ workspace = true
 
 [dependencies]
 rushwind-script = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
 wasmi = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+wat = "1" 

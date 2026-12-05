@@ -57,6 +57,19 @@ pub(crate) fn crud_api_pack(
         // request runs Viewer::default — fail closed.
         None => api,
     };
+    // `settings.parentColumn` mounts the hierarchy routes on that
+    // column; without it they answer 501.
+    match endpoint.settings.get("parentColumn") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(column)) if !column.is_empty() => {
+            api = api.with_hierarchy(column.clone());
+        }
+        Some(other) => {
+            return Err(BootstrapError::Failed(format!(
+                "crud settings.parentColumn must be a non-empty string, got {other}"
+            )))
+        }
+    }
     Ok(api.router())
 }
 

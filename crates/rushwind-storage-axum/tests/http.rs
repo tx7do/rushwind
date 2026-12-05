@@ -617,3 +617,244 @@ async fn auditor_hook_receives_mutation_entries() {
         "a create through HTTP must reach the wired audit sink"
     );
 }
+
+// ---- the hierarchy routes --------------------------------------------------
+
+fn tree_schema() -> Schema {
+    Schema::builder("widgets", "id")
+        .column("name", ColumnKind::Text)
+        .column("parent_id", ColumnKind::Int)
+        .build()
+        .expect("schema is valid")
+}
+
+fn tree_app(with_hierarchy: bool) -> axum::Router {
+    let api = CrudApi::new(Arc::new(
+        MemoryRepo::new(tree_schema()).expect("schema is valid"),
+    ))
+    .with_viewer(Arc::new(|_headers| Viewer::all()));
+    let api = if with_hierarchy {
+        api.with_hierarchy("parent_id")
+    } else {
+        api
+    };
+    api.router()
+}
+
+async fn plant(app: &axum::Router, id: i64, parent: Option<i64>) {
+    let body = match parent {
+        Some(parent) => json!({ "id": id, "name": format!("n{id}"), "parent_id": parent }),
+        None => json!({ "id": id, "name": format!("n{id}"), "parent_id": null }),
+    };
+    let (status, _) = send_json(app, "PUT", &format!("/{id}"), body).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn descendants_ride_the_hierarchy_face() {
+    let app = tree_app(true);
+    for (id, parent) in [(1, None), (2, Some(1)), (3, Some(1)), (4, Some(2))] {
+        plant(&app, id, parent).await;
+    }
+    let (status, body) = send_json(&app, "GET", "/1/descendants", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["items"].as_array().expect("items");
+    let shape: Vec<(i64, u64)> = items
+        .iter()
+        .map(|item| {
+            (
+                item["row"]["id"].as_i64().expect("id"),
+                item["depth"].as_u64().expect("depth"),
+            )
+        })
+        .collect();
+    assert_eq!(shape, vec![(2, 1), (3, 1), (4, 2)]);
+}
+
+#[tokio::test]
+async fn the_depth_parameter_truncates() {
+    let app = tree_app(true);
+    for (id, parent) in [(1, None), (2, Some(1)), (3, Some(2))] {
+        plant(&app, id, parent).await;
+    }
+    let (status, body) = send_json(&app, "GET", "/1/descendants?maxDepth=1", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().expect("items").len(), 1);
+}
+
+/// `maxDepth` is a `u32`: zero means "no levels", negatives and
+/// non-numbers are refused rather than silently treated as absent.
+#[tokio::test]
+async fn the_depth_parameter_rejects_bad_values_and_accepts_zero() {
+    let app = tree_app(true);
+    for (id, parent) in [(1, None), (2, Some(1))] {
+        plant(&app, id, parent).await;
+    }
+    for bad in ["-1", "abc", "1.5", ""] {
+        let (status, _) =
+            send_json(&app, "GET", &format!("/1/descendants?maxDepth={bad}"), json!(null)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "maxDepth={bad}");
+    }
+    let (status, body) = send_json(&app, "GET", "/1/descendants?maxDepth=0", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().expect("items").len(), 0);
+}
+
+#[tokio::test]
+async fn ancestors_run_root_first() {
+    let app = tree_app(true);
+    for (id, parent) in [(1, None), (2, Some(1)), (3, Some(2))] {
+        plant(&app, id, parent).await;
+    }
+    let (status, body) = send_json(&app, "GET", "/3/ancestors", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<i64> = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|row| row["id"].as_i64().expect("id"))
+        .collect();
+    assert_eq!(ids, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn a_bad_id_is_a_400() {
+    let app = tree_app(true);
+    let (status, _) = send_json(&app, "GET", "/abc/descendants", json!(null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn unmounted_hierarchy_answers_501() {
+    let app = tree_app(false);
+    for (route, _) in [("descendants", ()), ("ancestors", ())] {
+        let (status, _) = send_json(&app, "GET", &format!("/1/{route}"), json!(null)).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{route}");
+    }
+}
+
+/// The paging bounds the contract states (`Paging::validate`: positive,
+/// `page` 1-based, sizes within `MAX_LIMIT`) must be enforced at the
+/// edge — otherwise a `size=0` page answers an empty list that looks
+/// like "no rows" instead of a bad request.
+#[tokio::test]
+async fn out_of_range_paging_is_a_bad_request() {
+    let app = app();
+    for uri in [
+        "/?size=0",
+        "/?limit=0",
+        "/?offset=0&size=0",
+        "/?token=&limit=0",
+        "/?page=0",
+        "/?size=1000000",
+    ] {
+        let (status, body) = send(&app, "GET", uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+    // The bounds themselves still pass.
+    assert_eq!(send(&app, "GET", "/?size=1").await.0, StatusCode::OK);
+    assert_eq!(send(&app, "GET", "/?size=1000").await.0, StatusCode::OK);
+    assert_eq!(send(&app, "GET", "/?page=1").await.0, StatusCode::OK);
+}
+
+/// An unknown column in `sort` or `fields` is a bad request, not a
+/// silent no-op — a typo in a mask otherwise returns whole rows.
+#[tokio::test]
+async fn unknown_columns_in_sort_and_fields_are_bad_requests() {
+    let app = app();
+    send_json(&app, "POST", "/", json!({"name": "bolt", "age": 7})).await;
+    for uri in ["/?sort=nope:asc", "/?fields=nope", "/?filter=nope=1"] {
+        let (status, body) = send(&app, "GET", uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+}
+
+/// `GET /count` and `GET /exists` ride the engine's own aggregate
+/// paths (no full page materialized) and honor the same scope.
+#[tokio::test]
+async fn count_and_exists_answer_over_the_filter() {
+    let app = app();
+    for name in ["bolt", "nut", "nail"] {
+        send_json(&app, "POST", "/", json!({ "name": name, "age": 3 })).await;
+    }
+    let (status, body) = send(&app, "GET", "/count?filter=age=3").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], json!(3));
+
+    let (status, body) = send(&app, "GET", "/exists?filter=name=bolt").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["exists"], json!(true));
+
+    let (status, body) = send(&app, "GET", "/exists?filter=name=ghost").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["exists"], json!(false));
+
+    // An unknown column in the filter is still a 400.
+    assert_eq!(
+        send(&app, "GET", "/count?filter=nope=1").await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+/// The batch routes write every row or none: a bad row anywhere in the
+/// array is a 400 and leaves the table untouched.
+#[tokio::test]
+async fn batch_routes_are_all_or_nothing() {
+    let app = app();
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        "/batch",
+        json!([{ "name": "a", "age": 1 }, { "name": "b", "age": 2 }]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["items"].as_array().expect("items").len(), 2);
+
+    // Second row has a wrong-typed column: nothing lands.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/batch",
+        json!([{ "name": "c" }, { "name": "d", "age": "not-an-int" }]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = send(&app, "GET", "/count").await;
+    assert_eq!(body["count"], json!(2), "the rejected batch must not write");
+
+    // Upsert batch replaces the same primary keys.
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        "/batch",
+        json!([{ "id": 1, "name": "a2", "age": 9 }]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"][0]["name"], json!("a2"));
+}
+
+/// Malformed batch bodies: not an array, empty, and over the cap.
+#[tokio::test]
+async fn batch_body_shape_is_enforced() {
+    let app = app();
+    assert_eq!(
+        send_json(&app, "POST", "/batch", json!({ "name": "a" })).await.0,
+        StatusCode::BAD_REQUEST,
+        "an object is not an array"
+    );
+    assert_eq!(
+        send_json(&app, "POST", "/batch", json!([])).await.0,
+        StatusCode::BAD_REQUEST,
+        "an empty batch is refused"
+    );
+    let over: Vec<Value> = (0..=rushwind_storage_axum::MAX_BATCH)
+        .map(|i| json!({ "name": format!("n{i}") }))
+        .collect();
+    assert_eq!(
+        send_json(&app, "POST", "/batch", json!(over)).await.0,
+        StatusCode::BAD_REQUEST,
+        "over the cap"
+    );
+}

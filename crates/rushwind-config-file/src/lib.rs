@@ -39,7 +39,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use notify::{EventKind, RecursiveMode, Watcher};
-use rushwind_config::{BoxFuture, ConfigError, Source, ValueStream};
+use rushwind_config::{
+    BoxFuture, ConfigError, SignalStream, Source, ValueStream, ValueStreamAsSignal,
+};
 use tokio::sync::mpsc;
 
 /// How often the pump thread re-checks the stop flag. A dropped stream
@@ -112,6 +114,18 @@ impl Source for FileSource {
         })
     }
 
+
+    /// Signal-mode watch: the value-mode loop's ticks with the values
+    /// dropped — the caller re-reads via [`Source::load`].
+    fn watch<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn SignalStream>, ConfigError>> {
+        Box::pin(async move {
+            let stream = self.watch_value(key).await?;
+            Ok(Box::new(ValueStreamAsSignal(stream)) as Box<dyn SignalStream>)
+        })
+    }
     fn watch_value<'a>(
         &'a self,
         key: &'a str,
@@ -322,6 +336,20 @@ mod tests {
         std::fs::write(&path, b"key: value").expect("seed file");
         let source = FileSource::new(path.to_str().expect("utf-8 path")).unwrap();
         assert_eq!(source.load("").await.unwrap(), Some(b"key: value".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn the_signal_watch_reports_a_write() {
+        let scratch = Scratch::new("signal");
+        let path = scratch.path("config.yaml");
+        std::fs::write(&path, b"key: one").expect("seed file");
+        let source = FileSource::new(path.to_str().expect("utf-8 path")).unwrap();
+        let mut stream = source.watch("").await.expect("watch");
+        std::fs::write(&path, b"key: two").expect("rewrite");
+        tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("a tick must arrive")
+            .expect("stream open");
     }
 
     #[tokio::test]

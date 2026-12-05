@@ -72,3 +72,22 @@ fn max_inflight_floor_is_one() {
         "maxInflight must never drop below one"
     );
 }
+
+/// A zero bucket count normalizes to one bucket, and a window shorter
+/// than the bucket count still yields a non-zero bucket duration — the
+/// index math divides by both.
+#[test]
+fn degenerate_window_shapes_still_admit() {
+    let zero_buckets = BbrLimiter::with_options(BbrOptions {
+        bucket_count: 0,
+        ..Default::default()
+    });
+    assert!(zero_buckets.allow());
+
+    let tiny_window = BbrLimiter::with_options(BbrOptions {
+        window: Duration::from_nanos(1),
+        bucket_count: 10,
+        ..Default::default()
+    });
+    assert!(tiny_window.allow());
+}

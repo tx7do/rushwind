@@ -158,14 +158,112 @@ const FRAME_CHANNEL_CAPACITY: usize = 1024;
 /// messages; this sits well above that while refusing the
 /// attacker-chosen `content-length: 999999999999` allocation.
 const MAX_FRAME_BODY: usize = 16 * 1024 * 1024;
+/// The reply-destination prefix request-reply mints per call.
+const REQUEST_REPLY_PREFIX: &str = "rushwind/request-reply/";
+/// The header carrying the reply destination.
+const REPLY_TO_HEADER: &str = "reply_to";
+
+/// Mints a per-call reply suffix (process id + a counter — the
+/// destinations only need to be unique among live callers of one
+/// process).
+fn next_request_id() -> String {
+    rushwind_broker::request_id()
+}
+
+/// The JSON envelope carrying headers (see the publish note).
+fn encode_body(message: &Message) -> Result<Vec<u8>, BrokerError> {
+    if message.headers.is_empty() {
+        return Ok(message.payload.clone());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "headers": message.headers,
+        "payload": message.payload,
+    }))
+    .map_err(|e| BrokerError::Failed(format!("stomp envelope: {e}")))
+}
+
+/// Decodes a delivered body: an envelope restores the headers and the
+/// raw payload, anything else is a bare payload.
+fn decode_body(body: &[u8]) -> Message {
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let Some(object) = parsed.as_ref().and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let Some(headers) = object.get("headers").and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let mut message = Message::from_payload(
+        object
+            .get("payload")
+            .and_then(|value| value.as_array())
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .filter_map(|byte| byte.as_u64())
+                    .map(|byte| byte as u8)
+                    .collect::<Vec<u8>>()
+            })
+            .unwrap_or_default(),
+    );
+    for (key, value) in headers {
+        if let Some(text) = value.as_str() {
+            message.headers.insert(key.clone(), text.to_string());
+        }
+    }
+    message
+}
+
+/// Escapes a header name or value per STOMP 1.2: `\\`, `\r`, `\n` and
+/// `:` each get their backslash sequence.
+///
+/// Without it a `:` inside a value splits the header at the wrong
+/// place and a newline ends the line early — a crafted header value
+/// (an untrusted topic in a `destination`, for instance) would inject
+/// structure into the wire.
+fn escape_header(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.chars() {
+        match byte {
+            '\\' => out.push_str("\\\\"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            ':' => out.push_str("\\c"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Reverses [`escape_header`].
+fn unescape_header(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(byte) = chars.next() {
+        if byte != '\\' {
+            out.push(byte);
+            continue;
+        }
+        match chars.next() {
+            Some('r') => out.push('\r'),
+            Some('n') => out.push('\n'),
+            Some('c') => out.push(':'),
+            Some('\\') => out.push('\\'),
+            // A stray backslash stays literal rather than swallowing
+            // the character after it.
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
 
 /// Encodes one STOMP frame: command, headers, optional body and the
-/// terminating NUL. Header names and values are validated first — a
-/// `\n` would terminate the header line early and a NUL would end the
-/// whole frame, either letting a crafted header value (an untrusted
-/// topic in a `destination`, for instance) inject structure into the
-/// wire. STOMP 1.2 escaping is not implemented, so the delimiters are
-/// refused rather than rewritten.
+/// terminating NUL. Names and values are escaped; a NUL is still
+/// refused outright — STOMP has no escape for it and it would end the
+/// frame early.
 fn encode_frame(
     command: &str,
     headers: &[(&str, String)],
@@ -173,10 +271,10 @@ fn encode_frame(
 ) -> Result<Vec<u8>, BrokerError> {
     let poisoned = headers
         .iter()
-        .any(|(name, value)| name.contains(['\n', '\0']) || value.contains(['\n', '\0']));
+        .any(|(name, value)| name.contains('\0') || value.contains('\0'));
     if poisoned {
         return Err(BrokerError::Failed(
-            "stomp header carries a frame delimiter (newline or NUL)".to_string(),
+            "stomp header carries a NUL".to_string(),
         ));
     }
     if body.len() > MAX_FRAME_BODY {
@@ -188,9 +286,9 @@ fn encode_frame(
     frame.extend_from_slice(command.as_bytes());
     frame.push(b'\n');
     for (name, value) in headers {
-        frame.extend_from_slice(name.as_bytes());
+        frame.extend_from_slice(escape_header(name).as_bytes());
         frame.push(b':');
-        frame.extend_from_slice(value.as_bytes());
+        frame.extend_from_slice(escape_header(value).as_bytes());
         frame.push(b'\n');
     }
     frame.push(b'\n');
@@ -248,7 +346,7 @@ async fn read_frame(reader: &mut OwnedReadHalf) -> Result<Frame, BrokerError> {
             continue;
         }
         if let Some((name, value)) = line.split_once(':') {
-            headers.push((name.to_string(), value.to_string()));
+            headers.push((unescape_header(name), unescape_header(value)));
         }
     }
     let mut body = Vec::new();
@@ -494,7 +592,7 @@ async fn route_message(shared: &Shared, frame: Frame, ack_mode: AckMode) {
         return;
     };
     if ack_mode == AckMode::Auto {
-        let event = Event::new(topic, Message::from_payload(frame.body));
+        let event = Event::new(topic, decode_body(&frame.body));
         rushwind_broker::spawn_dispatch(event, Arc::clone(&handler));
         return;
     }
@@ -508,7 +606,7 @@ async fn route_message(shared: &Shared, frame: Frame, ack_mode: AckMode) {
         // `ack:client` deliveries always carry the ack id; a server
         // that omits it has handed us an unsettleable frame — deliver
         // it as an auto event rather than silently swallow it.
-        let event = Event::new(topic, Message::from_payload(frame.body));
+        let event = Event::new(topic, decode_body(&frame.body));
         rushwind_broker::spawn_dispatch(event, Arc::clone(&handler));
         return;
     };
@@ -520,7 +618,7 @@ async fn route_message(shared: &Shared, frame: Frame, ack_mode: AckMode) {
     let ack_ack_id = ack_id.clone();
     let event = Event::settle_with(
         topic,
-        Message::from_payload(frame.body),
+        decode_body(&frame.body),
         move || {
             let frames_tx = ack_frames_tx.clone();
             let ack_id = ack_ack_id.clone();
@@ -632,13 +730,17 @@ impl Broker for StompBroker {
             if !*self.shared.connected.lock().await {
                 return Err(BrokerError::NotConnected);
             }
+            // STOMP bodies are raw; a message that *has* headers
+            // rides a JSON envelope, a headerless one keeps the
+            // bare-payload wire shape.
+            let body = encode_body(&message)?;
             let frame = encode_frame(
                 "SEND",
                 &[
                     ("destination", format!("/topic/{topic}")),
-                    ("content-length", message.payload.len().to_string()),
+                    ("content-length", body.len().to_string()),
                 ],
-                &message.payload,
+                &body,
             )?;
             // Bounded channel: this await is the backpressure point — a
             // stalled broker holds publishers here instead of letting
@@ -647,6 +749,50 @@ impl Broker for StompBroker {
                 .send(frame)
                 .await
                 .map_err(|_| BrokerError::NotConnected)
+        })
+    }
+
+    /// Request-reply over a per-call reply destination: STOMP has no
+    /// reply-to convention the engines share, so the reply topic rides
+    /// a `reply_to` header and the responder publishes onto it. The
+    /// temporary subscription is torn down on every exit.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+            let sender = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+            let mut subscriber = self
+                .subscribe(
+                    &reply_topic,
+                    Arc::new(move |event| {
+                        let sender = Arc::clone(&sender);
+                        Box::pin(async move {
+                            if let Some(tx) = sender.lock().await.take() {
+                                let _ = tx.send(event.message().clone());
+                            }
+                            Ok(())
+                        })
+                    }),
+                )
+                .await?;
+
+            let outcome = async {
+                let mut request = message;
+                request
+                    .headers
+                    .insert(REPLY_TO_HEADER.to_string(), reply_topic.clone());
+                self.publish(topic, request).await?;
+                rx.recv().await.ok_or_else(|| {
+                    BrokerError::Failed("stomp request: the reply subscription ended".to_string())
+                })
+            }
+            .await;
+            let _ = subscriber.unsubscribe().await;
+            outcome
         })
     }
 
@@ -795,5 +941,46 @@ mod tests {
             broker.shared.subscriptions.lock().await.is_empty(),
             "unsubscribe tears the deferred registration down"
         );
+    }
+}
+
+#[cfg(test)]
+mod header_escaping {
+    use super::{encode_frame, escape_header, unescape_header};
+
+    fn frame(headers: Vec<(&'static str, String)>) -> String {
+        String::from_utf8(encode_frame("SEND", &headers, b"hi").expect("encodes")).expect("utf8")
+    }
+
+    #[test]
+    fn a_colon_in_a_value_survives() {
+        // `:` separates name from value; unescaped, the receiver splits
+        // the header there and the value is truncated.
+        let wire = frame(vec![("destination", "queue:a:b".to_string())]);
+        let header = wire
+            .lines()
+            .find(|line| line.starts_with("destination"))
+            .expect("header line");
+        assert_eq!(header, "destination:queue\\ca\\cb");
+    }
+
+    #[test]
+    fn a_backslash_in_a_value_survives() {
+        // `\` is the escape introducer; a literal one must double.
+        let wire = frame(vec![("custom", "a\\b".to_string())]);
+        assert!(wire.lines().any(|line| line == "custom:a\\\\b"), "{wire}");
+    }
+
+    #[test]
+    fn escaping_round_trips() {
+        for original in ["plain", "queue:a:b", "a\\b", "line\nbreak", "cr\rcr", "mixed:a\\b\nc"] {
+            assert_eq!(unescape_header(&escape_header(original)), original);
+        }
+    }
+
+    #[test]
+    fn a_nul_is_still_refused() {
+        let headers = vec![("destination", "queue:a\0b".to_string())];
+        assert!(encode_frame("SEND", &headers, b"hi").is_err());
     }
 }

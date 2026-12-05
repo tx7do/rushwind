@@ -48,24 +48,31 @@ impl Engine for NoopAuthz {
         Ok(true)
     }
 
+    /// Everything is allowed, so every project survives the filter —
+    /// the input comes back untouched.
     fn projects_authorized(
         &self,
         _subjects: Subjects,
         _action: Action,
         _resource: Resource,
-        _projects: Projects,
+        projects: Projects,
     ) -> Result<Projects, AuthzError> {
-        Ok(vec![])
+        Ok(projects)
     }
 
+    /// Same shape as [`projects_authorized`](Self::projects_authorized):
+    /// every pair survives.
     fn filter_authorized_pairs(
         &self,
         _subjects: Subjects,
-        _pairs: Pairs,
+        pairs: Pairs,
     ) -> Result<Pairs, AuthzError> {
-        Ok(vec![])
+        Ok(pairs)
     }
 
+    /// No input to echo and no project axis to enumerate, so the
+    /// answer stays empty — the same shape the ACL and RBAC engines
+    /// give.
     fn filter_authorized_projects(&self, _subjects: Subjects) -> Result<Projects, AuthzError> {
         Ok(vec![])
     }
@@ -78,7 +85,7 @@ impl Engine for NoopAuthz {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rushwind_authz::{Action, Project, Resource, Subject};
+    use rushwind_authz::{Action, Pair, Project, Resource, Subject};
 
     #[test]
     fn the_engine_name_is_noop() {
@@ -100,18 +107,33 @@ mod tests {
     }
 
     #[test]
-    fn the_list_filters_return_empty() {
+    fn the_filters_pass_everything_through() {
         let engine = NoopAuthz::new();
         let projects: Projects = ["p1", "p2"].iter().map(|p| Project::from(*p)).collect();
-        assert!(engine
-            .projects_authorized(
-                vec![Subject::from("anyone")],
-                Action::from("x"),
-                Resource::from("y"),
-                projects
-            )
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            engine
+                .projects_authorized(
+                    vec![Subject::from("anyone")],
+                    Action::from("x"),
+                    Resource::from("y"),
+                    projects.clone()
+                )
+                .unwrap()
+                .len(),
+            2
+        );
+        let pairs = vec![Pair {
+            action: Action::from("x"),
+            resource: Resource::from("y"),
+        }];
+        assert_eq!(
+            engine
+                .filter_authorized_pairs(vec![Subject::from("anyone")], pairs)
+                .unwrap()
+                .len(),
+            1
+        );
+        // No input to echo, so the project enumeration stays empty.
         assert!(engine
             .filter_authorized_projects(vec![Subject::from("anyone")])
             .unwrap()

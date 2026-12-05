@@ -108,3 +108,15 @@ fn success_after_failures_recovers() {
         "acceptance must recover: accepted={accepted} of 50"
     );
 }
+
+/// A zero bucket count normalizes to one bucket instead of dividing by
+/// zero, and the breaker still admits.
+#[test]
+fn a_zero_bucket_count_still_builds_a_working_breaker() {
+    let breaker = SreBreaker::with_options(rushwind_circuitbreaker_sres::SreOptions {
+        bucket_count: 0,
+        ..Default::default()
+    });
+    assert!(breaker.allow());
+    breaker.mark_success();
+}

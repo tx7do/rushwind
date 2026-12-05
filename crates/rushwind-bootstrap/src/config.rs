@@ -63,6 +63,14 @@ pub struct BootstrapConfig {
     /// applications.
     #[serde(default)]
     pub metrics: Option<EngineConfig>,
+    /// Workflow clients to assemble, keyed by instance name. Each
+    /// client is closed by the shutdown sweep.
+    #[serde(default)]
+    pub workflows: HashMap<String, EngineConfig>,
+    /// Transaction clients to assemble, keyed by instance name. Each
+    /// client is closed by the shutdown sweep.
+    #[serde(default)]
+    pub transactions: HashMap<String, EngineConfig>,
     /// Config sources in priority order — the first entry has the
     /// highest priority. Two or more entries compose into the config
     /// domain's fallback source.
@@ -151,6 +159,12 @@ pub struct EngineConfig {
     /// Engine-specific settings, passed to the factory verbatim.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// Wraps the assembled index in the validating guard (dimension
+    /// discipline, finite coordinates, non-zero `top_k` checked before
+    /// the engine is touched). Vector instances only; other domains
+    /// ignore it.
+    #[serde(default)]
+    pub guard: bool,
 }
 
 /// One script-engine instance selection. Construction takes no settings

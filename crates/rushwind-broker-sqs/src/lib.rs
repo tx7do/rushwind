@@ -118,7 +118,14 @@ pub struct SqsBroker {
 impl SqsBroker {
     /// Builds the broker from the options. Fails when the queue url or
     /// the keys are unset.
-    pub fn new(options: SqsOptions) -> Result<Self, BrokerError> {
+    pub fn new(mut options: SqsOptions) -> Result<Self, BrokerError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.queue_url.is_empty() {
             return Err(BrokerError::Failed("sqs: queue_url unset".to_string()));
         }

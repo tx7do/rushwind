@@ -34,6 +34,10 @@ service FixtureService {
 "#;
 
 fn compile_fixture() -> Vec<u8> {
+    compile_source(FIXTURE)
+}
+
+fn compile_source(source: &str) -> Vec<u8> {
     // Unique per invocation: the fixture tests run in parallel.
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -41,7 +45,7 @@ fn compile_fixture() -> Vec<u8> {
         "rushwind-gen-fixture-{}-{seq}.proto",
         std::process::id()
     ));
-    std::fs::write(&tmp, FIXTURE).unwrap();
+    std::fs::write(&tmp, source).unwrap();
     let out = std::env::temp_dir().join(format!(
         "rushwind-gen-fixture-{}-{seq}.bin",
         std::process::id()
@@ -240,4 +244,22 @@ fn fixture_route_error_table_trait_and_config_threading() {
         src.contains("Err(rushwind_http_binding::envelope::internal_error(\"not implemented\"))"),
         "null body"
     );
+}
+
+/// Two bindings on the same verb + path: the later one can never be
+/// reached. The generator marks it `shadowed` and skips the mount
+/// rather than registering a route axum would let shadow the first.
+#[test]
+fn a_duplicate_binding_is_marked_shadowed() {
+    let source = FIXTURE.replace(
+        r#"option (google.api.http) = { post: "/fixture/v1/things/list", body: "*" };"#,
+        r#"option (google.api.http) = { get: "/fixture/v1/things/{id}" };"#,
+    );
+    assert_ne!(source, FIXTURE, "the fixture must have been rewritten");
+    let bytes = compile_source(&source);
+    let src = generate_from_bytes(&bytes, &config()).expect("duplicate binding is tolerated");
+    // Both rows are emitted, the second flagged and not mounted.
+    assert_eq!(src.matches("shadowed: false,").count(), 1, "{src}");
+    assert_eq!(src.matches("shadowed: true,").count(), 1, "{src}");
+    assert_eq!(src.matches("= mount_route_").count(), 1, "{src}");
 }

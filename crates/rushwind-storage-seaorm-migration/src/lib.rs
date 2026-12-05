@@ -7,9 +7,13 @@
 //! from the very definitions its code maps rows with. Indexes and
 //! foreign keys beyond the entity catalog ride later migrations via
 //! [`EntityTables::statement`].
+//!
+//! Rollback mirrors the apply: [`MigrationTrait::down`] drops the
+//! migration's tables in reverse declaration order, so a table
+//! referencing an earlier one goes first.
 
 #![forbid(unsafe_code)]
-use sea_orm::sea_query::{ColumnDef as QueryColumnDef, Index, StringLen, Table};
+use sea_orm::sea_query::{Alias, ColumnDef as QueryColumnDef, Index, StringLen, Table};
 use sea_orm::{
     ColumnTrait, ColumnType, DatabaseBackend, DbErr, EntityTrait, IdenStatic, Iterable,
     PrimaryKeyToColumn, PrimaryKeyTrait, RelationTrait,
@@ -68,8 +72,8 @@ impl EntityTables {
     }
 }
 
-/// The finished migration: creates its tables in declaration order,
-/// tracked by sea-orm-migration.
+/// The finished migration: creates its tables in declaration order and
+/// drops them in reverse, tracked by sea-orm-migration.
 pub struct EntityTablesMigration {
     name: String,
     tables: Vec<TableCreateStatement>,
@@ -86,6 +90,30 @@ impl MigrationTrait for EntityTablesMigration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         for stmt in &self.tables {
             manager.create_table(stmt.clone()).await?;
+        }
+        Ok(())
+    }
+
+    /// Drops the migration's tables in reverse declaration order, so a
+    /// table referencing an earlier one goes first.
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for stmt in self.tables.iter().rev() {
+            let name = match stmt.get_table_name() {
+                Some(sea_orm::sea_query::TableRef::Table(name, _)) => name.1.to_string(),
+                Some(_) => {
+                    return Err(DbErr::Migration(
+                        "a table statement is not a plain table".to_string(),
+                    ))
+                }
+                None => {
+                    return Err(DbErr::Migration(
+                        "a table statement has no name".to_string(),
+                    ))
+                }
+            };
+            manager
+                .drop_table(Table::drop().table(Alias::new(name)).to_owned())
+                .await?;
         }
         Ok(())
     }
@@ -159,6 +187,7 @@ where
 mod tests {
     use super::*;
     use sea_orm::sea_query::Alias;
+    use sea_orm::ConnectionTrait;
 
     fn dummy_table(name: &str) -> TableCreateStatement {
         Table::create()
@@ -180,5 +209,40 @@ mod tests {
             .build();
         assert_eq!(MigrationName::name(&m), "m20250915_000001_init");
         assert_eq!(m.tables.len(), 2);
+    }
+
+    /// The rollback drops every table the migration created, in reverse
+    /// order, leaving the schema as it was found.
+    #[tokio::test]
+    async fn down_drops_the_tables_it_created() {
+        let conn = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("connect");
+        let manager = sea_orm_migration::SchemaManager::new(&conn);
+        let m = EntityTables::new("m20250915_000001_init", DatabaseBackend::Sqlite)
+            .statement(dummy_table("t_one"))
+            .statement(dummy_table("t_two"))
+            .build();
+        m.up(&manager).await.expect("up");
+
+        let exists = |name: &'static str| {
+            let conn = &conn;
+            async move {
+                use sea_orm::sea_query::{ExprTrait, Query};
+                let stmt = Query::select()
+                    .column(sea_orm::sea_query::Alias::new("name"))
+                    .from(sea_orm::sea_query::Alias::new("sqlite_master"))
+                    .and_where(sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("type")).eq(sea_orm::sea_query::Expr::val("table")))
+                    .and_where(sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("name")).eq(sea_orm::sea_query::Expr::val(name)))
+                    .to_owned();
+                (*conn).query_one(&stmt).await.expect("query").is_some()
+            }
+        };
+        assert!(exists("t_one").await);
+        assert!(exists("t_two").await);
+
+        m.down(&manager).await.expect("down");
+        assert!(!exists("t_one").await, "t_one dropped");
+        assert!(!exists("t_two").await, "t_two dropped");
     }
 }

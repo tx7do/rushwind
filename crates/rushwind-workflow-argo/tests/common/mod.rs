@@ -23,6 +23,9 @@ pub struct ArgoMock {
     workflows: Mutex<BTreeMap<String, Phase>>,
     last_bearer: Mutex<String>,
     last_path: Mutex<String>,
+    /// GET 404s for this many requests after a submit, simulating a
+    /// server that has not made the workflow readable yet.
+    lagging_gets: Mutex<u32>,
 }
 
 impl ArgoMock {
@@ -32,6 +35,12 @@ impl ArgoMock {
 
     pub fn last_path(&self) -> String {
         self.last_path.lock().expect("mock path").clone()
+    }
+
+    /// Makes the next `count` GETs answer 404 as if the workflow were
+    /// not yet readable.
+    pub fn lag_gets(&self, count: u32) {
+        *self.lagging_gets.lock().expect("mock lag") = count;
     }
 
     pub fn set_phase(&self, namespace: &str, name: &str, phase: Phase) {
@@ -79,6 +88,13 @@ impl ArgoMock {
                 )
             }
             ("GET", [namespace, name]) => {
+                {
+                    let mut lagging = self.lagging_gets.lock().expect("mock lag");
+                    if *lagging > 0 {
+                        *lagging -= 1;
+                        return (404, json!({"message": "not found"}));
+                    }
+                }
                 let key = format!("{namespace}/{name}");
                 match self
                     .workflows

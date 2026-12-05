@@ -13,8 +13,11 @@ workspace = true
 [dependencies]
 rushwind-script = { workspace = true }
 starlark = { workspace = true }
+futures = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 serde_json = { workspace = true }
+allocative = { workspace = true }
+anyhow = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

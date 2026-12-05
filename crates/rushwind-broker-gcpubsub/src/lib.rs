@@ -133,7 +133,14 @@ pub struct GcpPubSubBroker {
 impl GcpPubSubBroker {
     /// Builds the broker from the options. Fails when the project,
     /// topic or subscription is unset — loads would have to guess.
-    pub fn new(options: GcpPubSubOptions) -> Result<Self, BrokerError> {
+    pub fn new(mut options: GcpPubSubOptions) -> Result<Self, BrokerError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.project_id.is_empty() {
             return Err(BrokerError::Failed(
                 "gcpubsub: project_id unset".to_string(),

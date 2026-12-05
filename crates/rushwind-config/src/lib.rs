@@ -139,3 +139,19 @@ pub trait ValueStream: Send {
 
 /// Convenience for sharing a source across composition points.
 pub type SharedSource = Arc<dyn Source>;
+
+/// Turns a [`ValueStream`] into a [`SignalStream`] by discarding the
+/// values.
+///
+/// A source whose watch carries values gets the signal face for free —
+/// useful when the caller only needs the "changed" tick and will re-read
+/// through [`Source::load`] anyway. The inner stream owns the watch, so
+/// the documented cancellation rules (dropping the stream cancels,
+/// dropping a wait does not) carry over unchanged.
+pub struct ValueStreamAsSignal(pub Box<dyn ValueStream>);
+
+impl SignalStream for ValueStreamAsSignal {
+    fn next<'a>(&'a mut self) -> BoxFuture<'a, Option<()>> {
+        Box::pin(async move { self.0.next().await.map(|_| ()) })
+    }
+}

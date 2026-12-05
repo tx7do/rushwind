@@ -44,8 +44,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rushwind_vector::{
-    distance_to_score, BoxFuture, DistanceMetric, Hit, SearchResult, VectorError, VectorIndex,
-    VectorQuery,
+    distance_to_score, BoxFuture, DistanceMetric, Hit, Payload, PayloadFilter, PayloadValue,
+    SearchResult, VectorError, VectorIndex, VectorQuery,
 };
 use serde_json::json;
 
@@ -126,7 +126,14 @@ fn class_name(collection: &str, field: &str, metric: DistanceMetric) -> String {
 
 impl WeaviateVectorIndex {
     /// Builds the engine; fails when the URL is unset.
-    pub fn new(options: WeaviateOptions) -> Result<Self, VectorError> {
+    pub fn new(mut options: WeaviateOptions) -> Result<Self, VectorError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.url.trim().is_empty() {
             return Err(VectorError::InvalidQuery("weaviate: url unset".to_string()));
         }
@@ -248,15 +255,15 @@ impl WeaviateVectorIndex {
     }
 }
 
-impl VectorIndex for WeaviateVectorIndex {
-    fn upsert<'a>(
-        &'a self,
-        collection: &'a str,
-        id: &'a str,
-        field: &'a str,
-        vector: &'a [f32],
-    ) -> BoxFuture<'a, Result<(), VectorError>> {
-        Box::pin(async move {
+impl WeaviateVectorIndex {
+    async fn upsert_inner(
+        &self,
+        collection: &str,
+        id: &str,
+        field: &str,
+        vector: &[f32],
+        payload: Option<&Payload>,
+    ) -> Result<(), VectorError> {
             if vector.is_empty() {
                 return Err(VectorError::InvalidQuery("vector is empty".to_string()));
             }
@@ -289,7 +296,7 @@ impl VectorIndex for WeaviateVectorIndex {
                         let body = json!({"objects": [{
                             "class": class,
                             "id": uuid_from_id(id),
-                            "properties": {"contractId": id},
+                            "properties": properties_json(id, payload),
                             "vector": vector,
                         }]});
                         self.send(
@@ -307,7 +314,7 @@ impl VectorIndex for WeaviateVectorIndex {
                         let body = json!({"objects": [{
                             "class": class,
                             "id": uuid_from_id(id),
-                            "properties": {"contractId": id},
+                            "properties": properties_json(id, payload),
                             "vector": vector,
                         }]});
                         self.send(
@@ -321,9 +328,34 @@ impl VectorIndex for WeaviateVectorIndex {
                 }
             }
             Ok(())
-        })
+    }
+}
+
+
+impl VectorIndex for WeaviateVectorIndex {
+    fn upsert<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move { self.upsert_inner(collection, id, field, vector, None).await })
     }
 
+    fn upsert_with_payload<'a>(
+        &'a self,
+        collection: &'a str,
+        id: &'a str,
+        field: &'a str,
+        vector: &'a [f32],
+        payload: &'a Payload,
+    ) -> BoxFuture<'a, Result<(), VectorError>> {
+        Box::pin(async move {
+            self.upsert_inner(collection, id, field, vector, Some(payload))
+                .await
+        })
+    }
     fn search<'a>(
         &'a self,
         collection: &'a str,
@@ -351,8 +383,12 @@ impl VectorIndex for WeaviateVectorIndex {
             }
             // The nearVector search over GraphQL; the vector rides
             // JSON-encoded in the nearVector clause.
+            let where_clause = match &query.filter {
+                None => String::new(),
+                Some(filter) => format!(", where: {}", filter_where(filter)?),
+            };
             let gql = format!(
-                r#"{{ Get {{ {class}(nearVector: {{vector: {}}}, limit: {}) {{ contractId _additional {{ distance }} }} }} }}"#,
+                r#"{{ Get {{ {class}(nearVector: {{vector: {}}}, limit: {}{where_clause}) {{ contractId _additional {{ distance }} }} }} }}"#,
                 serde_json::to_string(&query.vector)
                     .map_err(|e| { VectorError::Failed(format!("weaviate search encode: {e}")) })?,
                 query.top_k,
@@ -464,6 +500,112 @@ impl VectorIndex for WeaviateVectorIndex {
     }
 }
 
+/// Renders the payload predicate as a Weaviate `where` filter.
+///
+/// Weaviate's operator vocabulary covers every leaf directly: `Equal`,
+/// `ContainsAny` for membership, `GreaterThanEqual`/`LessThanEqual`
+/// for the range, and `IsNull: false` for existence. Combination is
+/// `And`/`Or`/`Not`.
+fn filter_where(filter: &PayloadFilter) -> Result<String, VectorError> {
+    fn leaf(path: &str, operator: &str, value: &PayloadValue) -> String {
+        format!(
+            r#"{{ path: ["{path}"], operator: {operator}, valueText: {} }}"#,
+            payload_value_text(value)
+        )
+    }
+    Ok(match filter {
+        PayloadFilter::Eq { key, value } => leaf(key, "Equal", value),
+        PayloadFilter::In { key, values } => {
+            if values.is_empty() {
+                return Err(VectorError::InvalidQuery(
+                    "an IN filter needs at least one value".to_string(),
+                ));
+            }
+            // Weaviate's ContainsAny is text-only; numbers ride as
+            // their text form, which is how the value compares.
+            format!(
+                r#"{{ path: ["{key}"], operator: ContainsAny, valueText: [{}] }}"#,
+                values
+                    .iter()
+                    .map(payload_value_text)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        PayloadFilter::Range { key, low, high } => {
+            let mut arms = Vec::new();
+            if let Some(low) = low {
+                arms.push(leaf(key, "GreaterThanEqual", low));
+            }
+            if let Some(high) = high {
+                arms.push(leaf(key, "LessThanEqual", high));
+            }
+            match arms.len() {
+                0 => {
+                    return Err(VectorError::InvalidQuery(
+                        "a range filter needs at least one bound".to_string(),
+                    ))
+                }
+                1 => arms.pop().expect("one arm"),
+                _ => format!(
+                    r#"{{ operator: And, operands: [{}] }}"#,
+                    arms.join(", ")
+                ),
+            }
+        }
+        PayloadFilter::Exists { key } => {
+            format!(r#"{{ path: ["{key}"], operator: IsNull, valueBoolean: false }}"#)
+        }
+        PayloadFilter::All(children) => {
+            let arms = children
+                .iter()
+                .map(filter_where)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!(r#"{{ operator: And, operands: [{}] }}"#, arms.join(", "))
+        }
+        PayloadFilter::Any(children) => {
+            let arms = children
+                .iter()
+                .map(filter_where)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!(r#"{{ operator: Or, operands: [{}] }}"#, arms.join(", "))
+        }
+        PayloadFilter::Not(child) => format!(
+            r#"{{ operator: Not, operands: [{}] }}"#,
+            filter_where(child)?
+        ),
+    })
+}
+
+/// Renders a value as a GraphQL string literal.
+fn payload_value_text(value: &PayloadValue) -> String {
+    let text = match value {
+        PayloadValue::Text(text) => text.clone(),
+        PayloadValue::Number(number) => number.to_string(),
+        PayloadValue::Bool(flag) => flag.to_string(),
+    };
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The object's properties: the contract id plus the payload.
+fn properties_json(id: &str, payload: Option<&Payload>) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("contractId".to_string(), json!(id));
+    for (key, value) in payload.into_iter().flatten() {
+        map.insert(key.clone(), payload_value_json(value));
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Renders one payload value.
+fn payload_value_json(value: &PayloadValue) -> serde_json::Value {
+    match value {
+        PayloadValue::Text(text) => json!(text),
+        PayloadValue::Number(number) => json!(number),
+        PayloadValue::Bool(flag) => json!(flag),
+    }
+}
+
 /// The object id Weaviate carries: it demands a UUID; the contract's
 /// free-form string ids map deterministically onto UUID v5-shaped
 /// ids — the same string always the same object (upsert replaces), a
@@ -491,4 +633,80 @@ fn uuid_from_id(id: &str) -> String {
         (hash2 >> 48) as u16 | 0x8000,
         hash2 & 0xFFFF_FFFF_FFFF,
     )
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn the_leaves_render_as_where_operators() {
+        assert_eq!(
+            filter_where(&PayloadFilter::Eq {
+                key: "tenant".into(),
+                value: PayloadValue::Text("a".into()),
+            })
+            .expect("renders"),
+            r#"{ path: ["tenant"], operator: Equal, valueText: "a" }"#
+        );
+        assert_eq!(
+            filter_where(&PayloadFilter::Exists { key: "k".into() }).expect("renders"),
+            r#"{ path: ["k"], operator: IsNull, valueBoolean: false }"#
+        );
+    }
+
+    #[test]
+    fn a_range_pairs_its_bounds() {
+        let both = filter_where(&PayloadFilter::Range {
+            key: "year".into(),
+            low: Some(PayloadValue::Number(2019.0)),
+            high: Some(PayloadValue::Number(2021.0)),
+        })
+        .expect("renders");
+        assert!(both.starts_with("{ operator: And, operands: ["), "{both}");
+        assert!(both.contains("GreaterThanEqual") && both.contains("LessThanEqual"));
+
+        let one = filter_where(&PayloadFilter::Range {
+            key: "year".into(),
+            low: Some(PayloadValue::Number(2019.0)),
+            high: None,
+        })
+        .expect("renders");
+        assert!(one.contains("GreaterThanEqual"));
+        assert!(!one.contains("operator: And"));
+    }
+
+    #[test]
+    fn membership_and_negation_render() {
+        let any = filter_where(&PayloadFilter::In {
+            key: "k".into(),
+            values: vec![PayloadValue::Text("a".into()), PayloadValue::Text("b".into())],
+        })
+        .expect("renders");
+        assert!(any.contains("ContainsAny") && any.contains("\"a\", \"b\""));
+
+        let not = filter_where(&PayloadFilter::Not(Box::new(PayloadFilter::Exists {
+            key: "k".into(),
+        })))
+        .expect("renders");
+        assert!(not.starts_with("{ operator: Not, operands: ["), "{not}");
+    }
+
+    #[test]
+    fn literals_escape() {
+        assert_eq!(
+            payload_value_text(&PayloadValue::Text("a\"b".into())),
+            r#""a\"b""#
+        );
+    }
+
+    #[test]
+    fn degenerate_leaves_refuse() {
+        let err = filter_where(&PayloadFilter::In {
+            key: "k".into(),
+            values: Vec::new(),
+        })
+        .expect_err("refuses");
+        assert!(matches!(err, VectorError::InvalidQuery(_)));
+    }
 }

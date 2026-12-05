@@ -45,6 +45,19 @@ async fn aggregation_rules() {
     assert_eq!(result.status.as_str(), "down");
 }
 
+/// A zero timeout is raised to 1 ms rather than reporting every
+/// component down before its checker is ever polled.
+#[tokio::test]
+async fn a_zero_timeout_is_raised_not_obeyed() {
+    let health = Health::new(HealthOptions {
+        timeout: Duration::ZERO,
+    });
+    health.register_ping("fast", || async { Ok(()) }).await;
+    let result = health.check().await;
+    assert_eq!(result.status.as_str(), "up");
+    assert_eq!(result.checks["fast"].status, "up");
+}
+
 /// A timed-out checker reports down with a timeout message.
 #[tokio::test]
 async fn timeout_reports_down() {
@@ -160,4 +173,19 @@ Content-Length: 0
     );
     let result = checker().await;
     assert_eq!(result.status.as_str(), "down");
+}
+
+/// `names` lists the registered checkers and follows registrations and
+/// deregistrations.
+#[tokio::test]
+async fn names_reflect_the_registry() {
+    let health = Health::new(HealthOptions::default());
+    assert!(health.names().await.is_empty());
+    health.register_ping("a", || async { Ok(()) }).await;
+    health.register_ping("b", || async { Ok(()) }).await;
+    let mut names = health.names().await;
+    names.sort();
+    assert_eq!(names, vec!["a", "b"]);
+    health.deregister("a").await;
+    assert_eq!(health.names().await, vec!["b"]);
 }

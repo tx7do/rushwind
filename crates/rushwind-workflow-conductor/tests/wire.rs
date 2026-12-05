@@ -181,6 +181,34 @@ async fn the_worker_polls_to_terminal() {
     assert_eq!(status.handle.name, "wf-worker");
 }
 
+/// A server lagging behind its own accept must not end the run: a
+/// `NotFound` only gives up after it persists for a run of ticks.
+#[tokio::test]
+async fn the_worker_survives_a_lagging_status_read() {
+    let (server, mock) = spawn_conductor().await;
+    let engine = ConductorWorkflowEngine::new(ConductorOptions {
+        server,
+        poll_interval: Duration::from_millis(20),
+        request_timeout: Duration::from_secs(5),
+        ..ConductorOptions::default()
+    })
+    .expect("options valid");
+    let worker = engine.worker();
+    mock.lag_gets(3);
+
+    let run = {
+        let worker = &worker;
+        let spec = WorkflowSpec::new(manifest()).named("wf-lag");
+        async move { rushwind_workflow::WorkflowWorker::run(worker, &spec).await }
+    };
+    let (outcome, _) = tokio::join!(run, async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        mock.set_status("wf-lag", "COMPLETED");
+    });
+    let status = outcome.expect("the lagging reads must not end the run");
+    assert_eq!(status.phase, Phase::Succeeded);
+}
+
 #[tokio::test]
 async fn lifecycle_and_options_validation() {
     // The unset server refuses both constructor faces.

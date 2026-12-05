@@ -276,16 +276,40 @@ fn pbjson_value_to_serde(value: &pbjson_types::Value) -> Result<serde_json::Valu
     })
 }
 
+/// The proto name of an operator, for error messages. Exhaustive — a
+/// new wire operator fails to compile here until it is named, rather
+/// than reporting itself as a generic "OPERATOR".
 fn op_name(op: Operator) -> &'static str {
     match op {
-        Operator::Regexp => "REGEXP",
-        Operator::Iregexp => "IREGEXP",
+        Operator::Unspecified => "OPERATOR_UNSPECIFIED",
+        Operator::Eq => "EQ",
+        Operator::Exact => "EXACT",
+        Operator::Neq => "NEQ",
+        Operator::Gt => "GT",
+        Operator::Gte => "GTE",
+        Operator::Lt => "LT",
+        Operator::Lte => "LTE",
+        Operator::Like => "LIKE",
+        Operator::NotLike => "NOT_LIKE",
+        Operator::Ilike => "ILIKE",
+        Operator::In => "IN",
+        Operator::Nin => "NIN",
+        Operator::IsNull => "IS_NULL",
+        Operator::IsNotNull => "IS_NOT_NULL",
+        Operator::Between => "BETWEEN",
+        Operator::Contains => "CONTAINS",
+        Operator::StartsWith => "STARTS_WITH",
+        Operator::EndsWith => "ENDS_WITH",
+        Operator::Icontains => "ICONTAINS",
+        Operator::IstartsWith => "ISTARTS_WITH",
+        Operator::IendsWith => "IENDS_WITH",
+        Operator::Iexact => "IEXACT",
         Operator::JsonContains => "JSON_CONTAINS",
         Operator::ArrayContains => "ARRAY_CONTAINS",
+        Operator::Regexp => "REGEXP",
+        Operator::Iregexp => "IREGEXP",
         Operator::Exists => "EXISTS",
         Operator::Search => "SEARCH",
-        Operator::Iexact => "IEXACT",
-        _ => "OPERATOR",
     }
 }
 

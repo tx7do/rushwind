@@ -202,35 +202,60 @@ fn render_alternative(
     ast: &rushwind_storage::regex::Ast,
 ) -> Result<String, rushwind_storage::StorageError> {
     use rushwind_storage::regex::Ast;
-    if let Ast::Concat(nodes) = ast {
-        let (Some(first), Some(last)) = (nodes.first(), nodes.last()) else {
-            return Ok(String::new());
-        };
-        if matches!(first, Ast::Start) && matches!(last, Ast::End) && nodes.len() >= 2 {
-            // The interior must be anchor-free (an anchor past the
-            // ends has no Lucene face).
-            let interior = Ast::Concat(nodes[1..nodes.len() - 1].to_vec());
-            if has_anchor(&interior) {
-                return Err(rushwind_storage::StorageError::Unsupported(
-                    "mid-pattern ^/$ anchors have no Elasticsearch regexp face".into(),
-                ));
-            }
-            return Ok(render_verbatim(&interior));
+    // Lucene matches whole values, so an anchor at either end is
+    // already implied and strips: `^a$`, `\ba`, `a\b` and `\ba\b`
+    // all render bare. Only an anchor left in the interior has no
+    // face.
+    let (stripped, head_anchored, tail_anchored) = match ast {
+        Ast::Concat(nodes) => {
+            let head = usize::from(matches!(nodes.first(), Some(node) if is_edge_anchor(node)));
+            let tail = usize::from(matches!(nodes.last(), Some(node) if is_edge_anchor(node)));
+            (
+                nodes[head..nodes.len().saturating_sub(tail)].to_vec(),
+                head > 0,
+                tail > 0,
+            )
         }
-    }
-    if has_anchor(ast) {
+        node if is_edge_anchor(node) => (Vec::new(), true, true),
+        other => (vec![other.clone()], false, false),
+    };
+    let interior = Ast::Concat(stripped);
+    if has_anchor(&interior) {
         return Err(rushwind_storage::StorageError::Unsupported(
-            "one-sided ^/$ anchors have no Elasticsearch regexp face — spell both anchors".into(),
+            "mid-pattern ^/$ anchors have no Elasticsearch regexp face".into(),
         ));
     }
-    Ok(format!(".*{}.*", render_verbatim(ast)))
+    // Both ends pinned is a whole-value match, which needs no
+    // wrapper; anything looser keeps the contains semantics.
+    let body = render_verbatim(&interior);
+    if head_anchored && tail_anchored {
+        Ok(body)
+    } else if head_anchored {
+        Ok(format!("{body}.*"))
+    } else if tail_anchored {
+        Ok(format!(".*{body}"))
+    } else {
+        Ok(format!(".*{body}.*"))
+    }
+}
+
+/// Whether the node is an anchor that strips at a pattern edge.
+fn is_edge_anchor(ast: &rushwind_storage::regex::Ast) -> bool {
+    use rushwind_storage::regex::Ast;
+    matches!(
+        ast,
+        Ast::Start | Ast::End | Ast::WordBoundary | Ast::NotWordBoundary
+    )
 }
 
 /// Whether any node in the tree is an anchor.
 fn has_anchor(ast: &rushwind_storage::regex::Ast) -> bool {
     use rushwind_storage::regex::Ast;
     match ast {
-        Ast::Start | Ast::End => true,
+        // `\b` is an anchor to Lucene too: it only works at the
+        // pattern's head or tail, so a mid-pattern boundary fails the
+        // query — strip it like `^`/`$`.
+        Ast::Start | Ast::End | Ast::WordBoundary | Ast::NotWordBoundary => true,
         Ast::Concat(nodes) | Ast::Alt(nodes) => nodes.iter().any(has_anchor),
         Ast::Repeat { node, .. } => has_anchor(node),
         _ => false,
@@ -287,6 +312,8 @@ fn render_verbatim(ast: &rushwind_storage::regex::Ast) -> String {
             }
         }
         Ast::Start | Ast::End => String::new(),
+        Ast::WordBoundary => "\\b".to_string(),
+        Ast::NotWordBoundary => "\\B".to_string(),
     }
 }
 
@@ -533,13 +560,34 @@ mod tests {
         assert_eq!(rendered["regexp"]["name"]["value"], json!("[a-c]ard"));
         assert_eq!(rendered["regexp"]["name"]["case_insensitive"], json!(true));
 
-        // One-sided anchors refuse: Lucene's whole-value match cannot
-        // carry partial position semantics.
+        // Word boundaries strip like anchors — Lucene's whole-value
+        // match already gives boundary semantics at both ends.
+        let condition = rushwind_storage::Condition::new(
+            "name",
+            Op::Regexp,
+            [Value::Text(r"\b[a-c]ard\b".into())],
+        );
+        let rendered = serde_json::to_value(condition_json(&condition, &mapped).expect("renders"))
+            .expect("json");
+        assert_eq!(rendered["regexp"]["name"]["value"], json!("[a-c]ard"));
+
+        // A one-sided anchor strips and the missing end widens to `.*`.
         let condition =
             rushwind_storage::Condition::new("name", Op::Regexp, [Value::Text("^[a-c]".into())]);
+        let rendered = serde_json::to_value(condition_json(&condition, &mapped).expect("renders"))
+            .expect("json");
+        assert_eq!(rendered["regexp"]["name"]["value"], json!("[a-c].*"));
+
+        // A mid-pattern anchor still refuses: Lucene has no face for
+        // a position that is neither end.
+        let condition = rushwind_storage::Condition::new(
+            "name",
+            Op::Regexp,
+            [Value::Text(r"a\bb".into())],
+        );
         let err = condition_json(&condition, &mapped).expect_err("refuses");
         assert!(
-            matches!(err, rushwind_storage::StorageError::Unsupported(ref m) if m.contains("one-sided")),
+            matches!(err, rushwind_storage::StorageError::Unsupported(ref m) if m.contains("mid-pattern")),
             "{err:?}"
         );
     }

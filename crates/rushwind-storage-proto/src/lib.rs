@@ -12,10 +12,11 @@
 //! [`ListQuery`](rushwind_storage::ListQuery), …) with the full 29-operator
 //! taxonomy mapped: the relational subset lands on contract operators, the
 //! Django-ORM-derived convenience operators (`icontains`, `istarts_with`,
-//! `iends_with`) are derived into `ILIKE` patterns, and the tail the Rust
-//! core does not implement (regexp, JSON/array operators, search) is
-//! rejected with [`StorageError::Unsupported`] at the boundary — never
-//! silently dropped.
+//! `iends_with`) are derived into `ILIKE` patterns, the regex family and
+//! the JSON/array containment pair land on the contract's own operators,
+//! and the two with no contract face (`exists`, `search`) are rejected
+//! with [`StorageError::Unsupported`] at the boundary — never silently
+//! dropped.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

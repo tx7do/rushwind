@@ -80,6 +80,8 @@ use tokio_util::sync::CancellationToken;
 
 /// The exchange every publish and bind goes through.
 const DEFAULT_EXCHANGE: &str = "amq.topic";
+/// The broker-side pseudo-queue of AMQP direct reply-to.
+const DIRECT_REPLY_TO: &str = "amq.rabbitmq.reply-to";
 
 /// Re-open backoff floor — the upstream `defaultMinResubscribeDelay`.
 const MIN_RESUBSCRIBE_DELAY: Duration = Duration::from_millis(100);
@@ -488,9 +490,17 @@ impl Broker for RabbitmqBroker {
                     lapin::types::AMQPValue::LongString(value.as_bytes().into()),
                 );
             }
+            // A direct reply-to answer goes to the pseudo-queue on the
+            // default exchange; everything else rides the configured
+            // topic exchange.
+            let exchange = if topic.starts_with(DIRECT_REPLY_TO) {
+                ""
+            } else {
+                DEFAULT_EXCHANGE
+            };
             channel
                 .basic_publish(
-                    DEFAULT_EXCHANGE.into(),
+                    exchange.into(),
                     topic.into(),
                     BasicPublishOptions::default(),
                     &message.payload,
@@ -501,6 +511,86 @@ impl Broker for RabbitmqBroker {
                 .await
                 .map_err(|e| BrokerError::Failed(format!("rabbitmq publish confirm: {e}")))?;
             Ok(())
+        })
+    }
+
+    /// AMQP direct reply-to: the consumer subscribes to the
+    /// broker-side pseudo-queue `amq.rabbitmq.reply-to` in no-ack mode
+    /// (the queue is per-channel and needs no declaration), the
+    /// request publishes with `reply_to` pointing at it, and the first
+    /// reply settles the call. The channel closes on every exit, which
+    /// retires the pseudo-queue with it.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            if self.inner.is_closed() {
+                return Err(BrokerError::NotConnected);
+            }
+            let connection = self.inner.snapshot();
+            if !connection.status().connected() {
+                self.inner.spawn_redial_once();
+                return Err(BrokerError::NotConnected);
+            }
+            let channel = connection
+                .create_channel()
+                .await
+                .map_err(|e| BrokerError::Failed(format!("rabbitmq channel: {e}")))?;
+            let outcome = async {
+                let mut consumer = channel
+                    .basic_consume(
+                        DIRECT_REPLY_TO.into(),
+                        "".into(),
+                        BasicConsumeOptions {
+                            no_ack: true,
+                            ..BasicConsumeOptions::default()
+                        },
+                        FieldTable::default(),
+                    )
+                    .await
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq direct reply-to: {e}")))?;
+
+                let mut headers = FieldTable::default();
+                for (key, value) in &message.headers {
+                    headers.insert(
+                        key.as_str().into(),
+                        lapin::types::AMQPValue::LongString(value.as_bytes().into()),
+                    );
+                }
+                let properties = BasicProperties::default()
+                    .with_headers(headers)
+                    .with_reply_to(DIRECT_REPLY_TO.into());
+                // The default exchange routes by queue name — the
+                // only exchange the direct reply-to pseudo-queue is
+                // reachable on, so the responder's own `publish`
+                // onto `reply_to` lands too.
+                channel
+                    .basic_publish(
+                        "".into(),
+                        topic.into(),
+                        BasicPublishOptions::default(),
+                        &message.payload,
+                        properties,
+                    )
+                    .await
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq request publish: {e}")))?
+                    .await
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq request confirm: {e}")))?;
+
+                let delivery = consumer
+                    .next()
+                    .await
+                    .ok_or_else(|| {
+                        BrokerError::Failed("rabbitmq request: the reply consumer ended".to_string())
+                    })?
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq request reply: {e}")))?;
+                Ok(Message::from_payload(delivery.data))
+            }
+            .await;
+            let _ = channel.close(200, "request done".into()).await;
+            outcome
         })
     }
 

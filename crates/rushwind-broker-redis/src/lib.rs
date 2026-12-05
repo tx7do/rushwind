@@ -44,6 +44,10 @@
 //! # Divergences
 //!
 //! - Publishes ride a shared multiplexed connection.
+//! - `request` opens its own connection per call: the reply wait is a
+//!   blocking `BLPOP`, and a blocking read on the shared multiplexed
+//!   connection would stall every other publish on it. The connection
+//!   is dropped when the call returns.
 //! - A Redis Streams mode (consumer groups) is
 //!   not implemented — it is a different delivery contract
 //!   (at-least-once, acknowledgments, replay) and would be its own
@@ -69,6 +73,60 @@ use futures::StreamExt;
 use rushwind_broker::{BoxFuture, Broker, BrokerError, Event, Handler, Message, Subscriber};
 
 use tokio::sync::{Mutex, RwLock};
+
+/// The reply-channel prefix request-reply mints per call.
+const REQUEST_REPLY_PREFIX: &str = "rushwind:request-reply:";
+/// The header carrying the reply channel.
+const REPLY_TO_HEADER: &str = "reply_to";
+
+/// Mints a per-call reply channel suffix (process id + a counter — the
+/// channels only need to be unique among live callers of one process).
+fn next_request_id() -> String {
+    rushwind_broker::request_id()
+}
+
+/// The JSON envelope carrying headers (see the publish note).
+fn encode_body(message: &Message) -> Result<Vec<u8>, BrokerError> {
+    if message.headers.is_empty() {
+        return Ok(message.payload.clone());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "headers": message.headers,
+        "payload": message.payload,
+    }))
+    .map_err(|e| BrokerError::Failed(format!("redis envelope: {e}")))
+}
+
+/// Decodes a delivered body: an envelope restores the headers and the
+/// raw payload, anything else is a bare payload.
+fn decode_body(body: &[u8]) -> Message {
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let Some(object) = parsed.as_ref().and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let Some(headers) = object.get("headers").and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let mut message = Message::from_payload(
+        object
+            .get("payload")
+            .and_then(|value| value.as_array())
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .filter_map(|byte| byte.as_u64())
+                    .map(|byte| byte as u8)
+                    .collect::<Vec<u8>>()
+            })
+            .unwrap_or_default(),
+    );
+    for (key, value) in headers {
+        if let Some(text) = value.as_str() {
+            message.headers.insert(key.clone(), text.to_string());
+        }
+    }
+    message
+}
 use tokio_util::sync::CancellationToken;
 
 /// A subscription's shared teardown state. The registry keeps one per
@@ -232,17 +290,71 @@ impl Broker for RedisBroker {
             if self.inner.disconnected.load(Ordering::SeqCst) {
                 return Err(BrokerError::NotConnected);
             }
-            // Publishes are payload-only, through PUBLISH.
+            // Through PUBLISH. Redis pub/sub has no header carrier, so
+            // a message that *has* headers rides a JSON envelope; a
+            // headerless one keeps the bare-payload wire shape.
             let mut connection = self
                 .inner
                 .client
                 .get_multiplexed_async_connection()
                 .await
                 .map_err(|e| BrokerError::Failed(format!("redis connect: {e}")))?;
-            let (): () = redis::AsyncCommands::publish(&mut connection, topic, message.payload)
+            let body = encode_body(&message)?;
+            let (): () = redis::AsyncCommands::publish(&mut connection, topic, body)
                 .await
                 .map_err(|e| BrokerError::Failed(format!("redis publish: {e}")))?;
             Ok(())
+        })
+    }
+
+    /// Request-reply over a per-call reply channel: Redis pub/sub has
+    /// no reply-to field, so the reply topic rides a `reply_to` header
+    /// and the responder publishes onto it.
+    ///
+    /// The reply channel uses its own dedicated subscribed connection
+    /// rather than [`subscribe`](Broker::subscribe): the reply topic is
+    /// unique per call, so the registry's duplicate-retirement dance
+    /// buys nothing, and skipping it keeps the whole call off the
+    /// registry lock. Dropping the connection on exit is the teardown.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            if self.inner.disconnected.load(Ordering::SeqCst) {
+                return Err(BrokerError::NotConnected);
+            }
+            let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
+            // Subscribe before publishing, or a fast responder could
+            // answer into the void.
+            let mut pubsub = self
+                .inner
+                .client
+                .get_async_pubsub()
+                .await
+                .map_err(|e| BrokerError::Failed(format!("redis request {reply_topic}: {e}")))?;
+            pubsub
+                .subscribe(&reply_topic)
+                .await
+                .map_err(|e| BrokerError::Failed(format!("redis request {reply_topic}: {e}")))?;
+
+            let mut request = message;
+            request
+                .headers
+                .insert(REPLY_TO_HEADER.to_string(), reply_topic.clone());
+            self.publish(topic, request).await?;
+
+            let mut stream = pubsub.into_on_message();
+            let reply = stream
+                .next()
+                .await
+                .ok_or_else(|| {
+                    BrokerError::Failed(format!(
+                        "redis request {reply_topic}: the reply connection ended"
+                    ))
+                })?;
+            Ok(decode_body(reply.get_payload_bytes()))
         })
     }
 
@@ -301,9 +413,8 @@ impl Broker for RedisBroker {
                                 None => return,
                             },
                         };
-                        let payload = message.get_payload_bytes().to_vec();
                         let event =
-                            Event::new(topic_for_task.clone(), Message::from_payload(payload));
+                            Event::new(topic_for_task.clone(), decode_body(message.get_payload_bytes()));
                         // Fire-and-forget dispatch: a handler error or
                         // panic cannot kill the reader loop — each
                         // delivery lives in its own task.

@@ -292,11 +292,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 位置 | 职责 |
 |:---|:---|
 | `crates/rushwind-script` | 脚本引擎契约：能力拆分 trait 族（loader / executor / global / function / module / watch 六能力聚合，sandbox / runtime-hook / sync / quota 四能力独立），probe 方法即能力探测面，`ScriptValue` 数据桥，名称键工厂注册表，`EnginePool` / `AutoGrowEnginePool`，`Manager`；源契约 `ScriptSource` / `SignalStream` 与本地载体、组合（memory、file mtime 轮询、静态树 + 前缀、双策略多源聚合、TTL 失效监视缓存、变换链） |
-| `crates/rushwind-script-wasm` | Wasm 引擎：wasmi 纯解释器上的模块实例化与 `_start` 导出调用、标量全局存取、按签名严格编组的导出函数调用；异步宿主函数诚实拒绝（同步解释器无桥），其余能力恒拒 |
-| `crates/rushwind-script-cel` | CEL 引擎：cel-rust 表达式编译与求值，`ScriptValue` 变量桥，map 扁平化为前缀全局变量 |
+| `crates/rushwind-script-wasm` | Wasm 引擎：wasmi 纯解释器上的模块实例化与 `_start` 导出调用、标量全局存取、按签名严格编组的导出函数调用、模块扁平化、源码热重载、同步执行面与燃料配额、运行时钩子、沙箱探针；异步宿主函数诚实拒绝（同步解释器无桥） |
+| `crates/rushwind-script-cel` | CEL 引擎：cel-rust 表达式编译与求值，`ScriptValue` 变量桥，map 扁平化为前缀全局变量，同步执行面与运行前钩子 |
 | `crates/rushwind-script-lua` | Lua 引擎：mlua vendored Lua 5.4，标准库白名单沙箱、宿主函数注册、指令配额钩子真中断与事后超时检查、watch 重载 |
-| `crates/rushwind-script-javascript` | JavaScript 引擎：boa 运行于专属 actor 线程（命令通道 + 一次性应答，串行执行），全局/模块/脚本函数桥接、结果数组语义、配额事后检查 |
-| `crates/rushwind-script-starlark` | Starlark 引擎：starlark-rust 标准方言模块求值、宿主环境注入、脚本函数调用、JSON 序列化值读回、watch 重排队 |
+| `crates/rushwind-script-javascript` | JavaScript 引擎：boa 运行于专属 actor 线程（命令通道 + 一次性应答，串行执行），全局/模块/脚本函数桥接、结果数组语义、配额事后检查、内建全局沙箱白名单（未列出者从 realm 删除） |
+| `crates/rushwind-script-starlark` | Starlark 引擎：starlark-rust 方言模块求值、宿主环境注入、脚本函数调用、JSON 序列化值读回、watch 重排队、方言沙箱（`def`/`lambda`/`load` 开关）、同步执行面、tick 配额、运行前钩子 |
 | `crates/rushwind-script-config` | 配置源桥：任意配置域 `Source` 适配为脚本 `ScriptSource`——缺席映射为未找到、错误分类桥（NotWatchable→能力不支持）、信号流直通 |
 
 ### AI 与对象存储域
@@ -306,14 +306,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `crates/rushwind-ai` | AI 模型契约：chat 补全 + 流式（含拼装完整的工具调用事件）+ embeddings 三面 trait，对象安全（`Arc<dyn …>` 是部署形状） |
 | `crates/rushwind-ai-openai` | OpenAI 兼容引擎：reqwest 上的 chat / 流式 / embeddings（SSE 工具调用 delta 按 index 拼装），通吃 OpenAI、Qwen、Ollama |
 | `crates/rushwind-oss` | 对象存储契约：S3 兼容存储上的 put/get/delete/list 与 presign，外加 multipart 上传四面（begin/put/complete/abort，部分号 1..=10000、连续组装；presign 仅签名权威引擎可用，缺省 Unsupported） |
-| `crates/rushwind-oss-s3` | S3 引擎：reqwest 上的 SigV4 签名 REST，覆盖 AWS S3 与 MinIO |
-| `crates/rushwind-oss-local` | 本地盘引擎：每 bucket 一实例、目录随 put 物化、缺失读 NotFound、删除幂等、键穿越拒绝；multipart 以暂存目录实现 |
+| `crates/rushwind-oss-s3` | S3 引擎：reqwest 上的 SigV4 签名 REST，覆盖 AWS S3 与 MinIO；health_check 是签名 head-bucket 往返 |
+| `crates/rushwind-oss-local` | 本地盘引擎：每 bucket 一实例、目录随 put 物化、缺失读 NotFound、删除幂等、键穿越拒绝；multipart 以暂存目录实现；health_check 物化并探测 bucket 根 |
 
 ### 装配与测试
 
 | 位置 | 职责 |
 |:---|:---|
-| `crates/rushwind-bootstrap` | 配置驱动装配：YAML → 各域引擎（存储/注册中心/认证/鉴权/broker/缓存/熔断/限流/锁/向量检索/AI/对象存储/指标/配置源/脚本）+ HTTP 服务器（路由包、边缘中间件栈与 CORS、按子树的认证鉴权包装、特性门控的健康与指标挂载）+ cron 传输，全部汇入单一生命周期 |
+| `crates/rushwind-bootstrap` | 配置驱动装配：YAML → 各域引擎（存储/注册中心/认证/鉴权/broker/缓存/熔断/限流/锁/向量检索/工作流/事务/AI/对象存储/指标/配置源/脚本）+ HTTP 服务器（路由包、边缘中间件栈与 CORS、按子树的认证鉴权包装、特性门控的健康与指标挂载）+ cron 传输，全部汇入单一生命周期 |
 | `crates/rushwind-testkit` | 跨适配器一致性测试套件（生命周期/存储/密码/向量/锁，特性门控）——任何传输/引擎必须整套通过 |
 
 ### 示例

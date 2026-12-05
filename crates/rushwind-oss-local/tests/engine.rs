@@ -334,3 +334,84 @@ async fn multipart_refusals_are_typed() {
         "a traversal-shaped id never resolves"
     );
 }
+
+#[tokio::test]
+async fn health_check_creates_a_missing_root_and_reports_a_dangling_one() {
+    // A root that does not exist yet is not a failure — the probe
+    // materializes it, so a fresh bucket reads healthy.
+    let scratch = Scratch::new("health");
+    let root = scratch.path().join("nested").join("bucket");
+    let store = LocalStorage::new(&root);
+    assert!(!root.exists());
+    store.health_check().await.unwrap();
+    assert!(root.is_dir(), "the probe creates the root");
+
+    // A path that cannot be a directory (a file stands where the root
+    // belongs) is the failure shape the probe must surface.
+    let blocked = scratch.path().join("blocked");
+    std::fs::write(&blocked, b"not a dir").unwrap();
+    let store = LocalStorage::new(blocked.join("bucket"));
+    assert!(store.health_check().await.is_err());
+}
+
+/// A backslash inside a key is an ordinary S3 key character. On
+/// Windows the path layer also reads it as a separator, so the object
+/// lands nested — and `list` normalizes the separator to `/`. The key
+/// must still round-trip: what `list` reports has to be readable.
+#[tokio::test]
+async fn a_backslash_key_round_trips_through_list() {
+    let scratch = Scratch::new("backslash");
+    let store = LocalStorage::new(scratch.path().to_path_buf());
+
+    store.put("dir\\obj", b"payload".as_slice(), None).await.expect("put");
+    let listed = store.list("", "", 10).await.expect("list");
+    let keys: Vec<&str> = listed.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    let read = store.get(&listed[0].key).await.expect("the listed key reads back");
+    assert_eq!(read, b"payload");
+}
+
+/// The multipart staging directory lives under the bucket root; a
+/// listing must not report its part files as objects.
+#[tokio::test]
+async fn a_listing_hides_the_multipart_staging_area() {
+    let scratch = Scratch::new("staging-hidden");
+    let store = LocalStorage::new(scratch.path().to_path_buf());
+
+    store.put("real", b"x".as_slice(), None).await.expect("put");
+    let upload = store.multipart_begin("big").await.expect("begin");
+    store
+        .multipart_put("big", &upload, 1, b"part-one".as_slice())
+        .await
+        .expect("part");
+
+    let listed = store.list("", "", 10).await.expect("list");
+    let keys: Vec<&str> = listed.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, vec!["real"], "staging leaked into the listing");
+}
+
+/// The health probe writes for real — an unwritable root fails even
+/// though the directory itself exists.
+#[tokio::test]
+async fn health_check_writes_through_the_root() {
+    let scratch = Scratch::new("health-probe");
+    let store = LocalStorage::new(scratch.path().to_path_buf());
+    store.health_check().await.expect("a writable root is healthy");
+
+    // The probe leaves nothing behind.
+    let listed = store.list("", "", 10).await.expect("list");
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
+/// A root that is a *file* cannot be created as a directory nor
+/// written into: the probe catches it, `create_dir_all` alone would
+/// not.
+#[tokio::test]
+async fn health_check_fails_when_the_root_is_unusable() {
+    let scratch = Scratch::new("health-bad");
+    let root = scratch.path().join("taken");
+    std::fs::write(&root, b"not a directory").expect("file");
+
+    let store = LocalStorage::new(root);
+    assert!(store.health_check().await.is_err());
+}

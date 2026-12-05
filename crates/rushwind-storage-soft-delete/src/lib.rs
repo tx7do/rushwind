@@ -232,6 +232,19 @@ impl SoftDeleteRepo {
         self.inner.count(ctx.clone(), Some(combined)).await
     }
 
+    async fn exists_async(
+        &self,
+        ctx: &QueryCtx,
+        filter: Option<FilterExpr>,
+    ) -> Result<bool, StorageError> {
+        let alive = Self::alive();
+        let combined = match filter {
+            Some(existing) => FilterExpr::all([existing, alive]),
+            None => alive,
+        };
+        self.inner.exists(ctx.clone(), Some(combined)).await
+    }
+
     async fn create_async(&self, ctx: &QueryCtx, row: Record) -> Result<Record, StorageError> {
         let mut alive = row;
         alive.insert(&self.column, Value::Null);
@@ -315,6 +328,10 @@ impl Repository for SoftDeleteRepo {
 
     fn count(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, u64> {
         Box::pin(async move { self.count_async(&ctx, filter).await })
+    }
+
+    fn exists(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> RepoFuture<'_, bool> {
+        Box::pin(async move { self.exists_async(&ctx, filter).await })
     }
 
     fn create(&self, ctx: QueryCtx, row: Record) -> RepoFuture<'_, Record> {

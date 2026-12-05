@@ -69,6 +69,61 @@ use tokio::sync::{mpsc, watch, Mutex, Notify};
 /// How long an unsubscribe waits for the broker's UNSUBACK before
 /// failing — the bound upstream's `token.WaitTimeout(10s)` used.
 const UNSUB_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+/// The reply-topic prefix request-reply mints per call.
+const REQUEST_REPLY_PREFIX: &str = "rushwind/request-reply/";
+/// The header carrying the reply topic.
+const REPLY_TO_HEADER: &str = "reply_to";
+
+/// The envelope marker: a JSON object with a `headers` map. A bare
+/// payload that happens to parse as such an object is indistinguishable
+/// by design — the envelope only ever appears when headers exist.
+fn encode_body(message: &Message) -> Result<Vec<u8>, BrokerError> {
+    if message.headers.is_empty() {
+        return Ok(message.payload.clone());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "headers": message.headers,
+        "payload": message.payload,
+    }))
+    .map_err(|e| BrokerError::Failed(format!("mqtt envelope: {e}")))
+}
+
+/// Decodes a delivered body: an envelope restores the headers and the
+/// raw payload, anything else is a bare payload.
+fn decode_body(body: &[u8]) -> Message {
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let Some(object) = parsed.as_ref().and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let Some(headers) = object.get("headers").and_then(|value| value.as_object()) else {
+        return Message::from_payload(body.to_vec());
+    };
+    let mut message = Message::from_payload(
+        object
+            .get("payload")
+            .and_then(|value| value.as_array())
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .filter_map(|byte| byte.as_u64())
+                    .map(|byte| byte as u8)
+                    .collect::<Vec<u8>>()
+            })
+            .unwrap_or_default(),
+    );
+    for (key, value) in headers {
+        if let Some(text) = value.as_str() {
+            message.headers.insert(key.clone(), text.to_string());
+        }
+    }
+    message
+}
+
+/// Mints a per-call reply topic suffix (process id + a counter — the
+/// topics only need to be unique among live callers of one process).
+fn next_request_id() -> String {
+    rushwind_broker::request_id()
+}
 
 /// One pump generation's stop face. The `Notify` gives the pump a
 /// prompt exit; the `retired` flag is the checked fallback that makes
@@ -376,7 +431,7 @@ impl Broker for MqttBroker {
                                                 for handler in handlers {
                                                     let event = Event::new(
                                                         topic.clone(),
-                                                        Message::from_payload(payload.clone()),
+                                                        decode_body(&payload),
                                                     );
                                                     rushwind_broker::spawn_dispatch(event, Arc::clone(&handler));
                                                 }
@@ -407,7 +462,7 @@ impl Broker for MqttBroker {
                                                     let nack_gate = Arc::clone(&settled);
                                                     let event = Event::settle_with(
                                                         topic.clone(),
-                                                        Message::from_payload(payload.clone()),
+                                                        decode_body(&payload),
                                                         move || {
                                                             Box::pin(async move {
                                                                 if ack_gate.swap(true, Ordering::SeqCst) {
@@ -554,12 +609,59 @@ impl Broker for MqttBroker {
             if !*self.shared.connected.lock().await {
                 return Err(BrokerError::NotConnected);
             }
-            // Publishes are body-only at QoS 1 without
-            // retain; headers and metadata have no MQTT 3.1.1 carrier.
+            // QoS 1 without retain. MQTT 3.1.1 has no header carrier,
+            // so a message that *has* headers rides a JSON envelope
+            // (`{"headers":…,"payload":<base64>}`); a headerless
+            // message keeps the bare-payload wire shape.
+            let body = encode_body(&message)?;
             client
-                .publish(topic, rumqttc::QoS::AtLeastOnce, false, message.payload)
+                .publish(topic, rumqttc::QoS::AtLeastOnce, false, body)
                 .await
                 .map_err(|e| BrokerError::Failed(format!("mqtt publish: {e}")))
+        })
+    }
+
+    /// Request-reply over a per-call reply topic: MQTT 3.1.1 has no
+    /// reply-to field, so the reply topic rides a `reply_to` header and
+    /// the responder publishes onto it. The temporary subscription is
+    /// unsubscribed on every exit.
+    fn request<'a>(
+        &'a self,
+        topic: &'a str,
+        message: Message,
+    ) -> BoxFuture<'a, Result<Message, BrokerError>> {
+        Box::pin(async move {
+            let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
+            let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+            let sender = Arc::new(Mutex::new(Some(tx)));
+            let mut subscriber = self
+                .subscribe(
+                    &reply_topic,
+                    Arc::new(move |event| {
+                        let sender = Arc::clone(&sender);
+                        Box::pin(async move {
+                            if let Some(tx) = sender.lock().await.take() {
+                                let _ = tx.send(event.message().clone());
+                            }
+                            Ok(())
+                        })
+                    }),
+                )
+                .await?;
+
+            let outcome = async {
+                let mut request = message;
+                request
+                    .headers
+                    .insert(REPLY_TO_HEADER.to_string(), reply_topic.clone());
+                self.publish(topic, request).await?;
+                rx.recv().await.ok_or_else(|| {
+                    BrokerError::Failed("mqtt request: the reply subscription ended".to_string())
+                })
+            }
+            .await;
+            let _ = subscriber.unsubscribe().await;
+            outcome
         })
     }
 

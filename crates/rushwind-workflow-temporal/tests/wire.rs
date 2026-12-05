@@ -139,3 +139,37 @@ async fn a_nameless_workflow_without_manifest_id_refuses() {
         "{err:?}"
     );
 }
+
+/// A server lagging behind its own accept must not end the run: a
+/// `NotFound` only gives up after it persists for a run of ticks.
+#[tokio::test]
+async fn the_worker_survives_a_lagging_status_read() {
+    use std::sync::Arc;
+
+    let (server, mock) = spawn_temporal().await;
+    let engine = TemporalWorkflowEngine::new(TemporalOptions {
+        server,
+        namespace: "rushwind".to_string(),
+        poll_interval: Duration::from_millis(20),
+        request_timeout: Duration::from_secs(5),
+        ..TemporalOptions::default()
+    })
+    .expect("options valid");
+    let worker = engine.worker();
+    mock.lag_gets(3);
+
+    let mock_for_run = Arc::clone(&mock);
+    let run = {
+        let worker = &worker;
+        let spec = WorkflowSpec::new(manifest())
+            .named("wf-lag")
+            .in_namespace("rushwind");
+        async move { rushwind_workflow::WorkflowWorker::run(worker, &spec).await }
+    };
+    let (outcome, _) = tokio::join!(run, async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        mock_for_run.set_status("rushwind", "wf-lag", common::ExecutionStatus::Completed);
+    });
+    let status = outcome.expect("the lagging reads must not end the run");
+    assert_eq!(status.phase, Phase::Succeeded);
+}

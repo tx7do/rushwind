@@ -146,7 +146,8 @@ pub trait WorkflowClient: Send + Sync {
         spec: &'a WorkflowSpec,
     ) -> BoxFuture<'a, Result<WorkflowHandle, WorkflowError>>;
 
-    /// Reads the workflow's observed status.
+    /// Reads the workflow's observed status; a missing workflow is
+    /// [`WorkflowError::NotFound`] — the same rule [`cancel`] states.
     fn status<'a>(
         &'a self,
         handle: &'a WorkflowHandle,

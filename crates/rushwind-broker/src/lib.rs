@@ -79,9 +79,10 @@
 //! actually needs through the event.
 //!
 //! [`Broker::request`] carries a default implementation returning the
-//! not-implemented error — the shape every engine without a native
-//! request-reply surface inherits — which engines with one (NATS)
-//! override.
+//! not-implemented error. Every shipped engine overrides it: engines
+//! with a native surface (NATS inbox, AMQP direct reply-to, Pulsar
+//! `reply_to` property) use it, the rest mint a per-call reply address
+//! and carry it in a `reply_to` header.
 //!
 //! # Middleware
 //!
@@ -437,9 +438,11 @@ pub trait Broker: Send + Sync {
         handler: Handler,
     ) -> BoxFuture<'a, Result<Box<dyn Subscriber>, BrokerError>>;
 
-    /// Sends a request and awaits a response. The default is a stub:
-    /// every engine without a native request-reply surface returns
-    /// the not-implemented error; engines with one override this.
+    /// Sends a request and awaits a response. The default is a stub
+    /// returning the not-implemented error; every shipped engine
+    /// overrides it — natively where the broker has a surface (NATS
+    /// inbox, AMQP direct reply-to, Pulsar `reply_to`), otherwise over
+    /// a per-call reply address carried in a `reply_to` header.
     fn request<'a>(
         &'a self,
         topic: &'a str,
@@ -597,6 +600,30 @@ impl<B: Broker> Broker for MiddlewareBroker<B> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move { inner.request(topic, message).await })
     }
+}
+
+/// A reply-address suffix unique among every live caller of every
+/// process sharing the broker.
+///
+/// The process id alone is not enough: containerised deployments give
+/// every container pid 1, and a restarted process replays its counter
+/// from zero — two callers then subscribe the same one-shot address,
+/// and whichever reads first steals the other's reply. A per-process
+/// random salt closes both cases; the counter keeps the suffix unique
+/// within one process.
+pub fn request_id() -> String {
+    static SALT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let salt = SALT.get_or_init(|| {
+        let mut bytes = [0u8; 8];
+        let _ = getrandom::fill(&mut bytes);
+        format!("{:x}", u64::from_le_bytes(bytes))
+    });
+    format!(
+        "{}-{salt}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    )
 }
 
 /// Builds a JSON-encoded [`Message`] from any serializable value.
@@ -1098,5 +1125,28 @@ mod tests {
         fn unsubscribe(&mut self) -> BoxFuture<'_, Result<(), BrokerError>> {
             Box::pin(async { Ok(()) })
         }
+    }
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::request_id;
+    use std::collections::HashSet;
+
+    #[test]
+    fn ids_are_unique_within_a_process() {
+        let ids: HashSet<String> = (0..1000).map(|_| request_id()).collect();
+        assert_eq!(ids.len(), 1000);
+    }
+
+    /// The salt is drawn once per process and must not be the counter
+    /// alone — that is the whole point (two containers both run pid 1).
+    #[test]
+    fn ids_carry_a_salt_beside_the_pid_and_counter() {
+        let id = request_id();
+        let parts: Vec<&str> = id.split('-').collect();
+        assert_eq!(parts.len(), 3, "{id}");
+        assert_eq!(parts[0], std::process::id().to_string());
+        assert_eq!(parts[1].len(), 16, "{id}");
     }
 }

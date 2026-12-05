@@ -15,7 +15,9 @@
 
 use std::time::Duration;
 
-use rushwind_config::{BoxFuture, ConfigError, Source, ValueStream};
+use rushwind_config::{
+    BoxFuture, ConfigError, SignalStream, Source, ValueStream, ValueStreamAsSignal,
+};
 use tokio::sync::mpsc;
 
 /// The engine's settings.
@@ -53,9 +55,22 @@ impl HttpSource {
     /// Builds the engine; fails when no default URL is configured and
     /// loads would have to guess — an empty default URL is a
     /// construction error.
-    pub fn new(options: HttpOptions) -> Result<Self, ConfigError> {
+    pub fn new(mut options: HttpOptions) -> Result<Self, ConfigError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.url.is_empty() {
             return Err(ConfigError::Failed("http: url invalid".to_string()));
+        }
+        // A zero cadence makes the watch loop re-fetch back to back.
+        if options.poll_interval.is_zero() {
+            return Err(ConfigError::Failed(
+                "http: poll_interval must be > 0".to_string(),
+            ));
         }
         Ok(Self {
             options,
@@ -164,8 +179,23 @@ impl Source for HttpSource {
         })
     }
 
-    /// Poll-mode watch: a background task re-fetches the default URL
-    /// every cadence tick and pushes the body when it changed.
+    /// Signal-mode watch: the value-mode loop's ticks with the values
+    /// dropped — the caller re-reads via [`Source::load`].
+    ///
+    /// Value-mode is a poll: a background task re-fetches the URL on
+    /// every cadence tick and pushes the body when it changed. A
+    /// failing fetch is skipped and retried on the next tick — the last
+    /// good value stays in force, and a recovering endpoint resumes
+    /// pushes without the caller re-subscribing.
+    fn watch<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn SignalStream>, ConfigError>> {
+        Box::pin(async move {
+            let stream = self.watch_value(key).await?;
+            Ok(Box::new(ValueStreamAsSignal(stream)) as Box<dyn SignalStream>)
+        })
+    }
     fn watch_value<'a>(
         &'a self,
         key: &'a str,

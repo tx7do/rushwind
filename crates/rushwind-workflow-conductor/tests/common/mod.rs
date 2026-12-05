@@ -21,6 +21,9 @@ pub struct ConductorMockInner {
     last_start_body: Option<Value>,
     last_bearer: String,
     next_id: u64,
+    /// GET 404s for this many requests, simulating a server lagging
+    /// behind its own accept.
+    lagging_gets: u32,
 }
 
 /// The shared mock handle: state access for the pins.
@@ -48,6 +51,11 @@ impl ConductorMock {
 
     pub fn last_bearer(&self) -> String {
         self.inner.lock().expect("mock").last_bearer.clone()
+    }
+
+    /// Makes the next `count` GETs answer 404.
+    pub fn lag_gets(&self, count: u32) {
+        self.inner.lock().expect("mock").lagging_gets = count;
     }
 
     /// Overrides a workflow's status wire name (the pins' window).
@@ -186,6 +194,10 @@ fn dispatch(
             (200, "text/plain", id.into_bytes())
         }
         ("GET", rest) if rest.starts_with("/workflow/") => {
+            if inner.lagging_gets > 0 {
+                inner.lagging_gets -= 1;
+                return (404, "text/plain", b"not found".to_vec());
+            }
             let id = rest.trim_start_matches("/workflow/");
             match inner.workflows.get(id) {
                 Some((name, status)) => (

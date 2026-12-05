@@ -286,9 +286,11 @@ pub trait ScriptWatcher: Send + Sync {
 /// libraries a script can touch.
 ///
 /// Engines whose runtime has a notion of selectable standard libraries
-/// (Lua) implement it; engines without that concept (CEL, Expr,
-/// Starlark, Wasm) do not, and their probe stays `None`. It is not part
-/// of the [`FullEngine`] aggregate.
+/// (Lua) implement it; engines whose runtime fixes its standard
+/// environment (CEL, Expr) do not, and their probe stays `None`.
+/// Starlark offers it over its parse dialect and Wasm over its import
+/// surface — both real switches, if not library namespaces. It is not
+/// part of the [`FullEngine`] aggregate.
 ///
 /// [`set_open_libs`](SandboxConfigurator::set_open_libs) must be called
 /// before [`ScriptEngine::init`]; the engine consumes the allow-list
@@ -311,9 +313,9 @@ pub trait SandboxConfigurator: Send + Sync {
 ///
 /// Engines that pool and recycle runtimes replay every registered hook
 /// on each (re)acquired runtime, clearing whatever the previous owner
-/// injected first, so engine instances stay isolated. Lightweight
-/// engines (CEL, Expr, Starlark, Wasm) typically do not implement
-/// this; their probe stays `None`.
+/// injected first, so engine instances stay isolated. Engines with no
+/// runtime object to hook (CEL, Expr) leave the probe `None`; the
+/// interpreter engines run hooks inline before each evaluation.
 pub trait RuntimeHookRegistrar: Send + Sync {
     /// Registers a hook to run on the runtime. Before init the
     /// registration defers to init; after init it runs immediately on

@@ -273,6 +273,53 @@ async fn request_id_is_echoed_and_stamped_on_the_response() {
     assert!(minted.chars().all(|c| c.is_ascii_hexdigit()));
 }
 
+/// A zero budget leaves no room for any await: a handler that yields
+/// once answers 504. (One that completes inside the first poll still
+/// succeeds — `timeout` polls before it starts its timer.)
+#[tokio::test]
+async fn a_zero_timeout_budget_answers_immediately() {
+    let app = with_timeout(
+        protected_router().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                "ok"
+            }),
+        ),
+        Duration::ZERO,
+    );
+    let response = send(app, get_request("/slow")).await;
+    assert_eq!(response.status(), axum::http::StatusCode::GATEWAY_TIMEOUT);
+}
+
+/// An oversized inbound id would land in every log line and every
+/// downstream call; past the cap it is replaced by a minted one.
+#[tokio::test]
+async fn an_oversized_request_id_is_replaced_by_a_minted_one() {
+    let app = with_request_id(protected_router().route(
+        "/whoami",
+        get(|id: Extension<RequestId>| async move { id.0.as_str().to_owned() }),
+    ));
+
+    let long = "x".repeat(MAX_REQUEST_ID_LEN + 1);
+    let mut request = get_request("/whoami");
+    request
+        .headers_mut()
+        .insert("x-request-id", long.parse().unwrap());
+    let response = send(app.clone(), request).await;
+    assert_ne!(response.headers()["x-request-id"], &long[..]);
+    assert_eq!(response.headers()["x-request-id"].to_str().unwrap().len(), 32);
+
+    // Exactly at the cap it is still honoured.
+    let at_cap = "y".repeat(MAX_REQUEST_ID_LEN);
+    let mut request = get_request("/whoami");
+    request
+        .headers_mut()
+        .insert("x-request-id", at_cap.parse().unwrap());
+    let response = send(app, request).await;
+    assert_eq!(response.headers()["x-request-id"], &at_cap[..]);
+}
+
 // ---------------------------------------------------------------------
 // Timeout
 // ---------------------------------------------------------------------

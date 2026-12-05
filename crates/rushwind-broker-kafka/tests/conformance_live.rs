@@ -219,3 +219,48 @@ async fn publish_and_subscribe_without_connect_fail() {
         "unconnected subscribe must fail with NotConnected"
     );
 }
+
+/// request-reply over a per-call reply topic carried in the
+/// `reply_to` envelope field (the field rides the engine's JSON
+/// envelope).
+#[tokio::test]
+async fn request_round_trips_through_the_reply_field() {
+    let topic = format!("probe.kafka.request.{}", unique_suffix());
+    create_topic(&topic).await;
+    wait_for_topic(&topic).await;
+
+    let broker = Arc::new(KafkaBroker::new(vec![addr_string()]));
+    broker.connect().await.expect("broker connects");
+    let responder = std::sync::Arc::clone(&broker);
+    let mut subscriber = broker
+        .subscribe(
+            &topic,
+            std::sync::Arc::new(move |event| {
+                let responder = std::sync::Arc::clone(&responder);
+                Box::pin(async move {
+                    let reply_to = event
+                        .message()
+                        .headers
+                        .get("reply_to")
+                        .cloned()
+                        .expect("the request carries its reply topic");
+                    responder
+                        .publish(&reply_to, Message::from_payload(b"pong".to_vec()))
+                        .await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .expect("responder subscribes");
+
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        broker.request(&topic, Message::from_payload(b"ping".to_vec())),
+    )
+    .await
+    .expect("the request resolves")
+    .expect("the request succeeds");
+    assert_eq!(answer.payload, b"pong");
+    subscriber.unsubscribe().await.expect("unsubscribe");
+}

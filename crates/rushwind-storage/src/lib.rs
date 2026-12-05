@@ -75,5 +75,5 @@ pub use repository::{ListQuery, RepoFuture, Repository};
 pub use schema::{Column, ColumnKind, Schema};
 pub use sorting::{Sort, SortDir, SortField};
 pub use tree_path::RecursiveCte;
-pub use value::Value;
+pub use value::{parse_bool, Value};
 pub use viewer::{DataRange, Scope, Tenancy, TenancyDecision, Viewer};

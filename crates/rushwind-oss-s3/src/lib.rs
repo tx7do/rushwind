@@ -53,6 +53,20 @@ use std::sync::Arc;
 /// every request is signed fresh, so this only bounds clock skew.
 const SIGNATURE_VALIDITY: Duration = Duration::from_secs(3600);
 
+/// SigV4's hard ceiling on `X-Amz-Expires` (seven days).
+const MAX_PRESIGN_EXPIRY: Duration = Duration::from_secs(604_800);
+
+/// Fits a requested expiry into what SigV4 can actually express.
+///
+/// The query parameter is a whole number of seconds in `1..=604800`;
+/// anything else is signed as-is and only rejected by the service at
+/// use time. A sub-second expiry therefore rounds up to 1s rather than
+/// signing a dead `X-Amz-Expires=0`, and a longer-than-a-week one is
+/// capped at the ceiling.
+fn clamp_expiry(expires: Duration) -> Duration {
+    expires.clamp(Duration::from_secs(1), MAX_PRESIGN_EXPIRY)
+}
+
 impl S3Storage {
     /// Builds an engine from the connection settings, validating the
     /// bucket eagerly and folding the guard into a `Result`.
@@ -165,6 +179,12 @@ impl S3Storage {
 }
 
 impl ObjectStorage for S3Storage {
+    /// Liveness probe: a signed head-bucket round trip. Credentials
+    /// that expired or a bucket that vanished surface as errors.
+    fn health_check(&self) -> rushwind_oss::BoxFuture<'_, Result<(), StorageError>> {
+        Box::pin(async move { self.head_bucket().await })
+    }
+
     fn put<'a>(
         &'a self,
         key: &'a str,
@@ -323,6 +343,7 @@ impl ObjectStorage for S3Storage {
         if expires.is_zero() {
             return Err(StorageError::InvalidExpiry);
         }
+        let expires = clamp_expiry(expires);
         let url = match method {
             PresignMethod::Get => self
                 .inner
@@ -523,5 +544,32 @@ impl S3Storage {
                 response.status().as_u16()
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_expiry, MAX_PRESIGN_EXPIRY};
+    use std::time::Duration;
+
+    #[test]
+    fn a_sub_second_expiry_rounds_up_to_one() {
+        // `X-Amz-Expires=0` is rejected by the service.
+        assert_eq!(clamp_expiry(Duration::from_millis(1)), Duration::from_secs(1));
+        assert_eq!(clamp_expiry(Duration::from_millis(999)), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_over_week_expiry_is_capped() {
+        assert_eq!(clamp_expiry(MAX_PRESIGN_EXPIRY), MAX_PRESIGN_EXPIRY);
+        assert_eq!(
+            clamp_expiry(Duration::from_secs(30 * 86_400)),
+            MAX_PRESIGN_EXPIRY
+        );
+    }
+
+    #[test]
+    fn an_in_range_expiry_passes_through() {
+        assert_eq!(clamp_expiry(Duration::from_secs(60)), Duration::from_secs(60));
     }
 }

@@ -337,4 +337,44 @@ mod tests {
             "a non-string endpoint must fail the parse"
         );
     }
+
+    /// The carrier round-trips a trace context: what `inject` writes
+    /// `extract` reads back as the same span context. The global
+    /// propagator is process-wide, so the test installs the W3C
+    /// trace-context one first.
+    #[test]
+    fn the_carrier_round_trips_a_trace_context() {
+        use opentelemetry::trace::{
+            SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
+        };
+        use opentelemetry::trace::TracerProvider as _;
+
+        global::set_text_map_propagator(
+            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+        );
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let tracer = provider.tracer("round-trip");
+        let context = Context::new().with_remote_span_context(SpanContext::new(
+            TraceId::from_hex("4bf92f3577b34da6a3ce929d0e0e4736").unwrap(),
+            SpanId::from_hex("00f067aa0ba902b7").unwrap(),
+            TraceFlags::SAMPLED,
+            true,
+            TraceState::default(),
+        ));
+        let _ = &tracer;
+
+        let mut carrier = MapCarrier::default();
+        inject(&context, &mut carrier);
+        assert!(carrier.get("traceparent").is_some(), "inject writes traceparent");
+
+        let extracted = extract(&carrier);
+        assert_eq!(
+            extracted.span().span_context().trace_id(),
+            TraceId::from_hex("4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
+        );
+        assert_eq!(
+            extracted.span().span_context().span_id(),
+            SpanId::from_hex("00f067aa0ba902b7").unwrap()
+        );
+    }
 }

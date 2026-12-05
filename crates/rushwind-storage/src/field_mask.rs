@@ -1,6 +1,7 @@
 //! Field-level projection.
 
 use std::collections::BTreeSet;
+use crate::{Schema, StorageError};
 
 /// The set of fields a caller wants back — a field mask.
 ///
@@ -36,6 +37,23 @@ impl FieldMask {
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
+
+    /// Rejects paths the schema does not have.
+    ///
+    /// A mask naming only unknown columns projects every row down to
+    /// the primary key, which reads exactly like "the table has no
+    /// data" — the caller never learns the name was a typo.
+    pub fn validate(&self, schema: &Schema) -> Result<(), StorageError> {
+        for path in self.paths() {
+            if schema.column(path).is_none() {
+                return Err(StorageError::InvalidQuery(format!(
+                    "unknown field {path:?} in table {:?}",
+                    schema.table
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -56,5 +74,24 @@ mod tests {
         assert!(mask.allows("name"));
         assert!(!mask.allows("age"));
         assert_eq!(mask.paths().collect::<Vec<_>>(), vec!["id", "name"]);
+    }
+
+    fn schema() -> Schema {
+        Schema::builder("widgets", "id")
+            .column("name", crate::ColumnKind::Text)
+            .build()
+            .expect("schema")
+    }
+
+    #[test]
+    fn known_paths_validate() {
+        assert!(FieldMask::of(["id", "name"]).validate(&schema()).is_ok());
+        assert!(FieldMask::all().validate(&schema()).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_path_is_rejected() {
+        let error = FieldMask::of(["nope"]).validate(&schema()).expect_err("rejected");
+        assert!(format!("{error}").contains("nope"), "{error}");
     }
 }

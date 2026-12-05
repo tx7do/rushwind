@@ -23,4 +23,4 @@ serde_json = { workspace = true }
 [dev-dependencies]
 rushwind-testkit = { workspace = true, features = ["storage"] }
 reqwest = { workspace = true, default-features = false, features = ["json"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }

@@ -39,7 +39,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rushwind_config::{BoxFuture, ConfigError, Source, ValueStream};
+use rushwind_config::{
+    BoxFuture, ConfigError, SignalStream, Source, ValueStream, ValueStreamAsSignal,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -110,12 +112,30 @@ pub struct ApolloSource {
 impl ApolloSource {
     /// Builds the engine; fails when the server or app id is unset —
     /// loads would have to guess, a construction error.
-    pub fn new(options: ApolloOptions) -> Result<Self, ConfigError> {
+    pub fn new(mut options: ApolloOptions) -> Result<Self, ConfigError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
+        // The long-poll window is added to the request timeout; zero
+        // would cut every hold short and spin the watch loop.
+        if options.poll_timeout.is_zero() {
+            options.poll_timeout = std::time::Duration::from_secs(1);
+        }
         if options.server.is_empty() {
             return Err(ConfigError::Failed("apollo: server unset".to_string()));
         }
         if options.app_id.is_empty() {
             return Err(ConfigError::Failed("apollo: app_id unset".to_string()));
+        }
+        // A zero gap makes the long-poll loop re-issue back to back.
+        if options.poll_gap.is_zero() {
+            return Err(ConfigError::Failed(
+                "apollo: poll_gap must be > 0".to_string(),
+            ));
         }
         Ok(Self {
             options,
@@ -216,6 +236,18 @@ impl Source for ApolloSource {
 
     /// Long-poll watch: the notifications/v2 loop pushes the
     /// namespace's value whenever its canonical bytes changed.
+
+    /// Signal-mode watch: the value-mode loop's ticks with the values
+    /// dropped — the caller re-reads via [`Source::load`].
+    fn watch<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn SignalStream>, ConfigError>> {
+        Box::pin(async move {
+            let stream = self.watch_value(key).await?;
+            Ok(Box::new(ValueStreamAsSignal(stream)) as Box<dyn SignalStream>)
+        })
+    }
     fn watch_value<'a>(
         &'a self,
         key: &'a str,

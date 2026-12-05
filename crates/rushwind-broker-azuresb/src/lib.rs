@@ -126,7 +126,14 @@ pub struct AzureSbBroker {
 impl AzureSbBroker {
     /// Builds the broker from the options. Fails when the entity url
     /// is unset or no SAS credential (keys or token) is present.
-    pub fn new(options: AzureSbOptions) -> Result<Self, BrokerError> {
+    pub fn new(mut options: AzureSbOptions) -> Result<Self, BrokerError> {
+        // `reqwest`'s timeout is a hard deadline spanning connect,
+        // request and response — and `Duration::ZERO` fires before the
+        // first byte, failing every request. Raise a zero to 1 s, a
+        // bound no real request trips.
+        if options.request_timeout.is_zero() {
+            options.request_timeout = std::time::Duration::from_secs(1);
+        }
         if options.entity_url.is_empty() {
             return Err(BrokerError::Failed("azuresb: entity_url unset".to_string()));
         }

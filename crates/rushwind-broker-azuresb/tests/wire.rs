@@ -258,6 +258,10 @@ async fn manual_mode_nack_requeue_redelivers() {
     // completes it. The 30s budget is the live-suite standard: the
     // cycle is microseconds against the in-process mock, and the pin
     // measures the semantics, not a loaded runner's scheduler.
+    // The settle is asynchronous (the handler's ack only enqueues a
+    // command drained by the pump's next iteration), so the wait also
+    // covers the server-side completion: the locked slot and the queue
+    // must both empty, not merely the handler's sink records.
     wait_until(
         "the abandon-and-redeliver cycle",
         Duration::from_secs(30),
@@ -265,6 +269,8 @@ async fn manual_mode_nack_requeue_redelivers() {
             let seen = seen.lock().expect("seen");
             seen.iter().any(|(p, _)| p == "poison:requeued")
                 && seen.iter().any(|(p, _)| p == "poison:acked")
+                && mock.locked_len() == 0
+                && mock.queue_len() == 0
         },
     )
     .await;

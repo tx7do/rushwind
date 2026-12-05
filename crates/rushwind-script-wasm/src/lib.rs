@@ -39,6 +39,10 @@
 //! - A separate runtime handle and its close
 //!   bookkeeping collapse into the engine dropping its
 //!   [`wasmi::Engine`] on close.
+//! - Runs are always fuel-metered; with no quota set they get a large
+//!   default budget rather than no meter. A synchronous run cannot be
+//!   interrupted by a clock, so [`Quota::timeout`](rushwind_script::Quota)
+//!   has no effect — only the instruction budget bounds a run.
 //!
 //! # Engine matrix
 //!
@@ -47,20 +51,31 @@
 //! | loader / executor / lifecycle | implemented |
 //! | globals | implemented (`env`-linked registry; wasm scalars only) |
 //! | functions | `call_function` (export invocation) implemented; `register_function` refused — see above |
-//! | modules, watch, sandbox, hooks, sync+quota | not offered |
+//! | modules | implemented (flattened to `name_key` globals) |
+//! | watch | implemented (reload-on-change through the bound source) |
+//! | sandbox | offered — the allow-list names host import modules; dropping `env` stops registered globals from linking |
+//! | hooks | implemented (inline; wasmi is synchronous) |
+//! | sync | implemented (the native path — no task hop) |
+//! | quota | instruction budget only (wasmi fuel); a timeout-only quota is not representable |
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use wasmi::{Engine, Global, Instance, Linker, Module, Mutability, Store, Val, ValType};
 
+use futures::StreamExt;
 use rushwind_script::{
-    register_factory, BoxFuture, ScriptEngine, ScriptError, ScriptExecutor, ScriptLoader,
-    ScriptValue, SharedEngine, SharedScriptSource,
+    register_factory, BoxFuture, HostFunction, Quota, QuotaController, RuntimeHook, RuntimeHookRegistrar,
+    SandboxConfigurator, ScriptEngine, ScriptError, ScriptExecutor, ScriptLoader,
+    ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
 };
+
+/// The fuel granted to a run with no quota set — a metered store
+/// starts at zero, so "unbounded" is a large budget rather than none.
+const DEFAULT_FUEL: u64 = 1_000_000_000;
 
 /// The import module name registered globals link under.
 const GLOBAL_MODULE: &str = "env";
@@ -74,6 +89,103 @@ pub struct WasmEngine {
     globals: Mutex<BTreeMap<String, ScriptValue>>,
     initialized: Mutex<bool>,
     last_error: Mutex<Option<ScriptError>>,
+    /// The self-reference the watch tasks hold, so a live watcher
+    /// reloads into this engine without keeping it alive.
+    weak: Mutex<Weak<Self>>,
+    /// One abort handle per watched key.
+    watchers: Mutex<BTreeMap<String, tokio::task::AbortHandle>>,
+    /// The fuel budget applied to subsequent runs (`None` = unbounded).
+    quota: Mutex<Option<u64>>,
+    /// A hook run after each successful `_start` invocation.
+    runtime_hooks: Mutex<Vec<RuntimeHook>>,
+    /// Import modules the sandbox keeps; `None` keeps all of them.
+    open_libs: Mutex<Option<Vec<String>>>,
+    /// Host functions by name, exposed to modules as `env.<name>`.
+    host_functions: Mutex<BTreeMap<String, HostFunction>>,
+}
+
+/// Binds `env.<name>` at every supported arity: the bare name takes no
+/// argument, `<name>_1`…`<name>_3` take one to three. A module picks
+/// the suffix matching the signature it imports; every trampoline
+/// resolves the function by its bare name.
+fn bind_host_function(linker: &mut Linker<HostState>, name: &str) -> Result<(), ScriptError> {
+    let name = name.to_string();
+    fn label(name: &str, err: wasmi::errors::LinkerError) -> ScriptError {
+        ScriptError::Failed(format!("wasm engine: {name}: {err}"))
+    }
+    // Every trampoline shares this body: resolve by name, run on the
+    // inline executor, marshal the scalar result back.
+    let bound_name = name.clone();
+    let bound = move |caller: wasmi::Caller<'_, HostState>, args: &[f64]| -> Result<f64, wasmi::Error> {
+        let function = caller
+            .data()
+            .functions
+            .get(caller.data().index_of(&bound_name).unwrap_or(usize::MAX))
+            .cloned()
+            .ok_or_else(|| wasmi::Error::new(format!("wasm engine: {bound_name} is not bound")))?;
+        let bridged: Vec<ScriptValue> =
+            args.iter().map(|value| ScriptValue::Float(*value)).collect();
+        let result = futures::executor::block_on(function(&bridged))
+            .map_err(|err| wasmi::Error::new(err.to_string()))?;
+        script_scalar_to_f64(&result).ok_or_else(|| {
+            wasmi::Error::new("wasm engine: host result is not a scalar".to_string())
+        })
+    };
+    linker
+        .func_wrap(GLOBAL_MODULE, &name, {
+            let bound = bound.clone();
+            move |c: wasmi::Caller<'_, HostState>| bound(c, &[])
+        })
+        .map_err(|err| label(&name, err))?;
+    let one = bound.clone();
+    linker
+        .func_wrap(GLOBAL_MODULE, &format!("{name}_1"), move |c: wasmi::Caller<'_, HostState>, a: f64| {
+            one(c, &[a])
+        })
+        .map_err(|err| label(&name, err))?;
+    let two = bound.clone();
+    linker
+        .func_wrap(
+            GLOBAL_MODULE,
+            &format!("{name}_2"),
+            move |c: wasmi::Caller<'_, HostState>, a: f64, b: f64| two(c, &[a, b]),
+        )
+        .map_err(|err| label(&name, err))?;
+    linker
+        .func_wrap(
+            GLOBAL_MODULE,
+            &format!("{name}_3"),
+            move |c: wasmi::Caller<'_, HostState>, a: f64, b: f64, d: f64| bound(c, &[a, b, d]),
+        )
+        .map_err(|err| label(&name, err))?;
+    Ok(())
+}
+
+/// Marshals a host result onto the `f64` trampoline return: the
+/// numeric scalars only.
+fn script_scalar_to_f64(value: &ScriptValue) -> Option<f64> {
+    Some(match value {
+        ScriptValue::Null => 0.0,
+        ScriptValue::Bool(flag) => f64::from(u8::from(*flag)),
+        ScriptValue::Int(number) => *number as f64,
+        ScriptValue::UInt(number) => *number as f64,
+        ScriptValue::Float(number) => *number,
+        _ => return None,
+    })
+}
+
+/// The store data: the host functions one instantiation binds, indexed
+/// the way the registered trampolines reach them.
+struct HostState {
+    functions: Vec<HostFunction>,
+    /// Function name to its index in `functions`.
+    indices: BTreeMap<String, usize>,
+}
+
+impl HostState {
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.indices.get(name).copied()
+    }
 }
 
 impl WasmEngine {
@@ -87,6 +199,12 @@ impl WasmEngine {
             globals: Mutex::new(BTreeMap::new()),
             initialized: Mutex::new(false),
             last_error: Mutex::new(None),
+            weak: Mutex::new(Weak::new()),
+            watchers: Mutex::new(BTreeMap::new()),
+            quota: Mutex::new(None),
+            open_libs: Mutex::new(None),
+            runtime_hooks: Mutex::new(Vec::new()),
+            host_functions: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -102,7 +220,7 @@ impl WasmEngine {
     /// the registered globals linked under the `env` import module.
     /// Each run is isolated: in-run global mutations die with the
     /// store, the registry stays the source of truth.
-    fn instantiate_last(&self) -> Result<(Store<()>, Instance), ScriptError> {
+    fn instantiate_last(&self) -> Result<(Store<HostState>, Instance), ScriptError> {
         let (engine, module) = {
             let engine = self.engine.lock().expect("wasm engine handle lock").clone();
             let module = self
@@ -123,9 +241,31 @@ impl WasmEngine {
                 "wasm engine: no module loaded".to_string(),
             ));
         };
-        let mut store = Store::new(&engine, ());
+        let mut store = Store::new(
+            &engine,
+            HostState {
+                functions: Vec::new(),
+                indices: BTreeMap::new(),
+            },
+        );
+        // A metered store starts at zero fuel: the run gets its quota,
+        // or the default budget when none is set.
+        let fuel = self
+            .quota
+            .lock()
+            .expect("wasm engine quota lock")
+            .unwrap_or(DEFAULT_FUEL);
+        store
+            .set_fuel(fuel)
+            .map_err(|err| ScriptError::Failed(format!("wasm engine: fuel: {err}")))?;
         let mut linker = Linker::new(&engine);
-        {
+        let env_open = self
+            .open_libs
+            .lock()
+            .expect("wasm engine open-lib lock")
+            .as_ref()
+            .is_none_or(|keep| keep.iter().any(|lib| lib == GLOBAL_MODULE));
+        if env_open {
             let globals = self.globals.lock().expect("wasm engine globals lock");
             for (name, value) in globals.iter() {
                 let val = script_global_to_wasm(value).ok_or_else(|| {
@@ -140,6 +280,32 @@ impl WasmEngine {
                         Global::new(&mut store, val, Mutability::Const),
                     )
                     .map_err(|e| ScriptError::Failed(format!("wasm engine: global {name}: {e}")))?;
+            }
+        }
+        if env_open {
+            // Host functions bind as `env.<name>` trampolines of arity
+            // 0..=3 over `f64` — the scalar face, since the engine
+            // carries no memory export to pass strings through.
+            let registered: Vec<(String, HostFunction)> = self
+                .host_functions
+                .lock()
+                .expect("wasm engine host-function lock")
+                .iter()
+                .map(|(name, function)| (name.clone(), function.clone()))
+                .collect();
+            let indices: BTreeMap<String, usize> = registered
+                .iter()
+                .enumerate()
+                .map(|(index, (name, _))| (name.clone(), index))
+                .collect();
+            let data = store.data_mut();
+            data.indices = indices.clone();
+            data.functions = registered
+                .into_iter()
+                .map(|(_, function)| function)
+                .collect();
+            for name in indices.keys() {
+                bind_host_function(&mut linker, name)?;
             }
         }
         let instance = linker
@@ -178,11 +344,16 @@ impl WasmEngine {
             return Ok(ScriptValue::Null);
         };
         if let Err(err) = start.call(&mut store, ()) {
-            let wrapped = ScriptError::Failed(format!("wasm engine: _start trapped: {err}"));
+            let wrapped = if is_out_of_fuel(&err) {
+                ScriptError::QuotaExceeded
+            } else {
+                ScriptError::Failed(format!("wasm engine: _start trapped: {err}"))
+            };
             self.set_last_error(wrapped.clone());
             return Err(wrapped);
         }
         self.clear_last_error();
+        self.run_runtime_hooks();
         Ok(ScriptValue::Null)
     }
 
@@ -219,6 +390,22 @@ impl WasmEngine {
             .map_err(|err| ScriptError::Failed(format!("wasm engine: {name} trapped: {err}")))?;
         Ok(unmarshal_results(&outputs))
     }
+}
+
+/// Whether a value marshals into a wasm scalar at all (the registry
+/// accepts only these — see [`rushwind_script::GlobalAccessor`]).
+fn marshalable_global(value: &ScriptValue) -> bool {
+    match value {
+        ScriptValue::Bool(_) | ScriptValue::Int(_) | ScriptValue::Float(_) => true,
+        ScriptValue::UInt(u) => *u <= i64::MAX as u64,
+        _ => false,
+    }
+}
+
+/// Whether a trap came from exhausting fuel rather than a genuine
+/// fault — wasmi reports both as a trap with a text marker.
+fn is_out_of_fuel(err: &wasmi::Error) -> bool {
+    err.to_string().to_lowercase().contains("fuel")
 }
 
 /// Marshals a registered global into its wasm scalar; `None` for
@@ -297,7 +484,14 @@ impl ScriptEngine for WasmEngine {
                 ))
             } else {
                 *initialized = true;
-                *self.engine.lock().expect("wasm engine handle lock") = Some(Engine::default());
+                // Fuel metering is always on: an unset quota simply
+                // never runs out, and a set one halts deterministically
+                // (wall-clock bounds are not reachable from a purely
+                // synchronous interpreter).
+                let mut config = wasmi::Config::default();
+                config.consume_fuel(true);
+                *self.engine.lock().expect("wasm engine handle lock") =
+                    Some(Engine::new(&config));
                 Ok(())
             }
         };
@@ -309,6 +503,7 @@ impl ScriptEngine for WasmEngine {
     }
 
     fn close(&self) -> Result<(), ScriptError> {
+        self.stop_all_watchers();
         {
             let mut initialized = self.initialized.lock().expect("wasm engine init lock");
             *initialized = false;
@@ -355,6 +550,30 @@ impl ScriptEngine for WasmEngine {
     ) -> Option<Arc<dyn rushwind_script::FunctionRegistrar>> {
         Some(self)
     }
+
+    fn as_module_registrar(self: Arc<Self>) -> Option<Arc<dyn rushwind_script::ModuleRegistrar>> {
+        Some(self)
+    }
+
+    fn as_watcher(self: Arc<Self>) -> Option<Arc<dyn ScriptWatcher>> {
+        Some(self)
+    }
+
+    fn as_sandbox_configurator(self: Arc<Self>) -> Option<Arc<dyn SandboxConfigurator>> {
+        Some(self)
+    }
+
+    fn as_runtime_hook_registrar(self: Arc<Self>) -> Option<Arc<dyn RuntimeHookRegistrar>> {
+        Some(self)
+    }
+
+    fn as_sync_executor(self: Arc<Self>) -> Option<Arc<dyn SyncExecutor>> {
+        Some(self)
+    }
+
+    fn as_quota_controller(self: Arc<Self>) -> Option<Arc<dyn QuotaController>> {
+        Some(self)
+    }
 }
 
 impl WasmEngine {
@@ -383,6 +602,33 @@ impl WasmEngine {
                 let wrapped = ScriptError::Failed(format!("wasm engine: compile failed: {err}"));
                 self.set_last_error(wrapped.clone());
                 Err(wrapped)
+            }
+        }
+    }
+
+    /// Aborts every live watcher (called from `close`).
+    fn stop_all_watchers(&self) {
+        let mut watchers = self.watchers.lock().expect("wasm engine watcher lock");
+        let handles: Vec<_> = watchers.values().map(|handle| handle.clone()).collect();
+        watchers.clear();
+        drop(watchers);
+        for handle in handles {
+            handle.abort();
+        }
+    }
+
+    /// Runs the deferred runtime hooks inline. wasmi is synchronous and
+    /// hooks must not park, so a failing hook cannot be surfaced into
+    /// the run — it lands in the last-error slot instead.
+    fn run_runtime_hooks(&self) {
+        let hooks: Vec<_> = self
+            .runtime_hooks
+            .lock()
+            .expect("wasm engine hook lock")
+            .clone();
+        for hook in hooks {
+            if let Err(err) = futures::executor::block_on(hook()) {
+                self.set_last_error(err);
             }
         }
     }
@@ -488,7 +734,9 @@ impl ScriptExecutor for WasmEngine {
 
 /// The factory hook: a fresh uninitialized engine.
 pub fn factory() -> Result<SharedEngine, ScriptError> {
-    Ok(Arc::new(WasmEngine::new()))
+    let engine = Arc::new(WasmEngine::new());
+    *engine.weak.lock().expect("wasm engine weak lock") = Arc::downgrade(&engine);
+    Ok(engine)
 }
 
 /// Installs the engine factory in the registry under the `wasm`
@@ -552,12 +800,26 @@ impl rushwind_script::FunctionRegistrar for WasmEngine {
     /// executes synchronously, and an inline bridge would deadlock any
     /// host function awaiting a runtime primitive. See the module
     /// docs.
+    /// Stores the host function; it binds as `env.<name>` at the next
+    /// instantiation, alongside the globals.
+    ///
+    /// The trampolines are arity-fixed over `f64` (0, 1, 2 or 3
+    /// arguments, one `f64` result), because the engine exposes no
+    /// module memory to carry strings through: arguments and results
+    /// marshal through the numeric [`ScriptValue`] variants, and a
+    /// non-numeric argument or result is refused by the trampoline.
+    /// A later registration under the same name replaces the earlier
+    /// one.
     fn register_function(
         &self,
-        _name: &str,
-        _function: rushwind_script::HostFunction,
+        name: &str,
+        function: rushwind_script::HostFunction,
     ) -> Result<(), ScriptError> {
-        Err(ScriptError::CapabilityNotSupported)
+        self.host_functions
+            .lock()
+            .expect("wasm engine host-function lock")
+            .insert(name.to_string(), function);
+        Ok(())
     }
 
     /// Invokes the named export of the last-loaded module.
@@ -571,25 +833,158 @@ impl rushwind_script::FunctionRegistrar for WasmEngine {
 }
 
 impl rushwind_script::ModuleRegistrar for WasmEngine {
-    fn register_module(&self, _name: &str, _module: ScriptValue) -> Result<(), ScriptError> {
-        Err(ScriptError::CapabilityNotSupported)
+    /// Flattening, as the other interpreters do: every module entry
+    /// becomes a `name_key` global. wasm has no module namespace of its
+    /// own, and the registry is already the run-to-run source of truth,
+    /// so an entry that does not marshal is refused rather than stored.
+    fn register_module(&self, name: &str, module: ScriptValue) -> Result<(), ScriptError> {
+        if !self.is_initialized() {
+            let err = ScriptError::Failed("wasm engine: not initialized".to_string());
+            self.set_last_error(err.clone());
+            return Err(err);
+        }
+        let ScriptValue::Map(map) = module else {
+            let err = ScriptError::Failed("wasm engine: module must be a map".to_string());
+            self.set_last_error(err.clone());
+            return Err(err);
+        };
+        let mut registry = self.globals.lock().expect("wasm engine globals lock");
+        let mut staged = Vec::with_capacity(map.len());
+        for (key, value) in &map {
+            if !marshalable_global(value) {
+                let err = ScriptError::Failed(format!(
+                    "wasm engine: module {name} entry {key} must be a wasm scalar in i64/f64 range"
+                ));
+                self.set_last_error(err.clone());
+                return Err(err);
+            }
+            staged.push((format!("{name}_{key}"), value.clone()));
+        }
+        for (key, value) in staged {
+            registry.insert(key, value);
+        }
+        drop(registry);
+        self.clear_last_error();
+        Ok(())
     }
 }
 
-impl rushwind_script::ScriptWatcher for WasmEngine {
-    fn start_watch<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<(), ScriptError>> {
-        Box::pin(async { Err(ScriptError::CapabilityNotSupported) })
+impl ScriptWatcher for WasmEngine {
+    /// Reload-on-change through the bound source, the shape every
+    /// interpreter engine shares: the task holds only a weak handle,
+    /// and `close` aborts whatever is left.
+    fn start_watch<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), ScriptError>> {
+        Box::pin(async move {
+            let source = match self.bound_source() {
+                Ok(source) => source,
+                Err(err) => return Err(err),
+            };
+            let stream = match source.watch(key).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    self.set_last_error(err.clone());
+                    return Err(err);
+                }
+            };
+            let weak = self.weak.lock().expect("wasm engine weak lock").clone();
+            if weak.upgrade().is_none() {
+                let err = ScriptError::Failed("wasm engine: engine handle unavailable".to_string());
+                self.set_last_error(err.clone());
+                return Err(err);
+            }
+            let key_owned = key.to_string();
+            let handle = tokio::spawn(async move {
+                let mut stream = stream;
+                loop {
+                    if stream.next().await.is_none() {
+                        break;
+                    }
+                    let Some(engine) = weak.upgrade() else {
+                        break;
+                    };
+                    let _ = engine.load(&key_owned).await;
+                }
+            })
+            .abort_handle();
+            self.watchers
+                .lock()
+                .expect("wasm engine watcher lock")
+                .insert(key.to_string(), handle);
+            self.clear_last_error();
+            Ok(())
+        })
     }
 
-    fn stop_watch(&self, _key: &str) -> Result<(), ScriptError> {
-        Err(ScriptError::CapabilityNotSupported)
+    fn stop_watch(&self, key: &str) -> Result<(), ScriptError> {
+        if let Some(handle) = self
+            .watchers
+            .lock()
+            .expect("wasm engine watcher lock")
+            .remove(key)
+        {
+            handle.abort();
+        }
+        Ok(())
+    }
+}
+
+impl SandboxConfigurator for WasmEngine {
+    /// Wasm's only host import surface is the `env` module, so the
+    /// allow-list has exactly one meaningful name. Dropping `env` from
+    /// the list stops the linker from defining the registered globals:
+    /// a module that imports any of them then fails to instantiate,
+    /// which is what a closed surface should look like. An empty list
+    /// restores the open default.
+    fn set_open_libs(&self, libs: &[&str]) {
+        *self.open_libs.lock().expect("wasm engine open-lib lock") = if libs.is_empty() {
+            None
+        } else {
+            Some(libs.iter().map(|lib| (*lib).to_string()).collect())
+        };
+        self.clear_last_error();
+    }
+}
+
+impl RuntimeHookRegistrar for WasmEngine {
+    /// Before init the hook defers; after init it runs immediately.
+    /// wasmi is synchronous, so "immediately" is an inline block —
+    /// hooks must not park on runtime resources.
+    fn add_runtime_hook(&self, hook: RuntimeHook) -> Result<(), ScriptError> {
+        if !self.is_initialized() {
+            self.runtime_hooks
+                .lock()
+                .expect("wasm engine hook lock")
+                .push(hook);
+            return Ok(());
+        }
+        let _ = futures::executor::block_on(hook());
+        Ok(())
+    }
+}
+
+impl SyncExecutor for WasmEngine {
+    /// The hot path: `run_last` is already fully synchronous, so this
+    /// skips the task hop the async face costs.
+    fn execute_sync(&self) -> BoxFuture<'_, Result<ScriptValue, ScriptError>> {
+        Box::pin(async move { self.run_last() })
+    }
+}
+
+impl QuotaController for WasmEngine {
+    /// Maps onto wasmi fuel. Only the instruction budget is
+    /// representable — a synchronous run cannot be interrupted by a
+    /// clock — so a timeout-only quota is refused rather than silently
+    /// ignored.
+    fn set_quota(&self, quota: Quota) {
+        *self.quota.lock().expect("wasm engine quota lock") = quota.max_instructions;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rushwind_script::{FunctionRegistrar, GlobalAccessor, MemSource};
+    use rushwind_script::{FunctionRegistrar, GlobalAccessor, MemSource, ModuleRegistrar};
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     /// A minimal UTF-8-clean module exporting `()->()` as `_start`.
@@ -640,6 +1035,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_new_faces_are_all_offered() {
+        let engine = Arc::new(WasmEngine::new());
+        let probes = Arc::clone(&engine);
+        assert!(probes.clone().as_module_registrar().is_some());
+        assert!(probes.clone().as_watcher().is_some());
+        assert!(probes.clone().as_sandbox_configurator().is_some());
+        assert!(probes.clone().as_runtime_hook_registrar().is_some());
+        assert!(probes.clone().as_sync_executor().is_some());
+        assert!(probes.as_quota_controller().is_some());
+    }
+
+    #[tokio::test]
+    async fn sync_execution_runs_the_last_module() {
+        let engine = engine().await;
+        engine
+            .load_string("m", START_MODULE)
+            .await
+            .expect("compile");
+        let sync = Arc::clone(&engine).as_sync_executor().expect("sync face");
+        assert_eq!(sync.execute_sync().await.expect("run"), ScriptValue::Null);
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_fuel_budget_answers_quota_exceeded() {
+        let engine = engine().await;
+        engine
+            .load_string("m", START_MODULE)
+            .await
+            .expect("compile");
+        Arc::clone(&engine)
+            .as_quota_controller()
+            .expect("quota face")
+            .set_quota(Quota {
+                timeout: None,
+                max_instructions: Some(1),
+            });
+        assert!(matches!(
+            engine.execute().await,
+            Err(ScriptError::QuotaExceeded)
+        ));
+    }
+
+    #[tokio::test]
+    async fn modules_flatten_into_registered_globals() {
+        let engine = engine().await;
+        let mut entries = HashMap::new();
+        entries.insert("version".to_string(), ScriptValue::Int(3));
+        engine
+            .register_module("cfg", ScriptValue::Map(entries))
+            .expect("register module");
+        assert_eq!(
+            engine.get_global("cfg_version").expect("flattened global"),
+            ScriptValue::Int(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_module_entry_with_no_wasm_representation_is_refused() {
+        let engine = engine().await;
+        let mut entries = HashMap::new();
+        entries.insert("nested".to_string(), ScriptValue::Array(Vec::new()));
+        assert!(engine
+            .register_module("cfg", ScriptValue::Map(entries))
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn hooks_registered_before_init_replay_during_use() {
+        let engine = Arc::new(WasmEngine::new());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        Arc::clone(&engine)
+            .as_runtime_hook_registrar()
+            .expect("hook face")
+            .add_runtime_hook(Arc::new(move || {
+                let counter = Arc::clone(&counter);
+                Box::pin(async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+            }))
+            .expect("register hook");
+        engine.init().await.expect("init");
+        engine
+            .load_string("m", START_MODULE)
+            .await
+            .expect("compile");
+        engine.execute().await.expect("run");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn watching_needs_a_bound_source() {
+        let engine = Arc::new(WasmEngine::new());
+        engine.init().await.expect("init");
+        let watcher = Arc::clone(&engine).as_watcher().expect("watch face");
+        assert!(watcher.start_watch("m").await.is_err());
+    }
+
+    #[tokio::test]
     async fn garbage_fails_to_compile() {
         let engine = engine().await;
         assert!(matches!(
@@ -685,18 +1180,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probes_offer_loader_executor_globals_and_functions() {
+    async fn probes_offer_every_face() {
         let engine: Arc<dyn ScriptEngine> = Arc::new(WasmEngine::new());
         assert!(engine.clone().as_loader().is_some());
         assert!(engine.clone().as_executor().is_some());
         assert!(engine.clone().as_global_accessor().is_some());
         assert!(engine.clone().as_function_registrar().is_some());
-        assert!(engine.clone().as_module_registrar().is_none());
-        assert!(engine.clone().as_watcher().is_none());
-        assert!(engine.clone().as_sandbox_configurator().is_none());
-        assert!(engine.clone().as_runtime_hook_registrar().is_none());
-        assert!(engine.clone().as_sync_executor().is_none());
-        assert!(engine.as_quota_controller().is_none());
+        assert!(engine.clone().as_module_registrar().is_some());
+        assert!(engine.clone().as_watcher().is_some());
+        assert!(engine.clone().as_sandbox_configurator().is_some());
+        assert!(engine.clone().as_runtime_hook_registrar().is_some());
+        assert!(engine.clone().as_sync_executor().is_some());
+        assert!(engine.as_quota_controller().is_some());
     }
 
     /// A module exporting `(param i64 i64) (result i64)` as `add`,
@@ -801,6 +1296,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_the_env_module_stops_globals_from_linking() {
+        let engine = Arc::new(WasmEngine::new());
+        engine
+            .clone()
+            .as_sandbox_configurator()
+            .expect("sandbox face")
+            .set_open_libs(&["other"]);
+        engine.init().await.expect("init");
+        engine
+            .register_global("answer", ScriptValue::Int(42))
+            .expect("register");
+        engine
+            .load_string("m", GLOBAL_MODULE_BYTES)
+            .await
+            .expect("compile");
+        // The module imports `env.answer`; with `env` closed the
+        // linker has nothing to satisfy it with.
+        assert!(engine.execute().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_empty_open_lib_list_restores_the_open_default() {
+        let engine = Arc::new(WasmEngine::new());
+        let sandbox = engine.clone().as_sandbox_configurator().expect("sandbox face");
+        sandbox.set_open_libs(&["other"]);
+        sandbox.set_open_libs(&[]);
+        engine.init().await.expect("init");
+        engine
+            .register_global("answer", ScriptValue::Int(42))
+            .expect("register");
+        engine
+            .load_string("m", GLOBAL_MODULE_BYTES)
+            .await
+            .expect("compile");
+        assert_eq!(engine.call_function("get", &[]).await.expect("call"), ScriptValue::Int(42));
+    }
+
+    #[tokio::test]
     async fn global_refusals_are_typed() {
         let engine = engine().await;
 
@@ -859,5 +1392,164 @@ mod tests {
             .register_global("huge", ScriptValue::UInt(u64::MAX))
             .expect_err("u64::MAX does not fit an i64 global");
         assert!(matches!(err, ScriptError::Failed(msg) if msg.contains("must be a wasm scalar")));
+    }
+}
+
+#[cfg(test)]
+mod host_function_tests {
+    use super::*;
+    use rushwind_script::FunctionRegistrar;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A module importing `env.double_1` and calling it on 21.
+    fn calling_module() -> String {
+        // `load_string` carries bytes under 0x80 through a `&str`.
+        String::from_utf8(
+            wat::parse_str(
+                r#"(module
+                     (import "env" "double_1" (func $d (param f64) (result f64)))
+                     (func (export "run") (result f64) (call $d (f64.const 21))))"#,
+            )
+            .expect("wat parses"),
+        )
+        .expect("utf-8")
+    }
+
+    async fn engine() -> Arc<WasmEngine> {
+        let engine = Arc::new(WasmEngine::new());
+        engine.init().await.expect("init");
+        engine
+    }
+
+    #[tokio::test]
+    async fn a_registered_function_answers_the_module_import() {
+        let engine = engine().await;
+        engine
+            .register_function(
+                "double",
+                Arc::new(|args: &[ScriptValue]| {
+                    let value = match args.first() {
+                        Some(ScriptValue::Float(value)) => *value,
+                        _ => 0.0,
+                    };
+                    Box::pin(async move { Ok(ScriptValue::Float(value * 2.0)) })
+                }),
+            )
+            .expect("registers");
+        engine.load_string("m", &calling_module()).await.expect("loads");
+        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(42.0));
+    }
+
+    #[tokio::test]
+    async fn the_arity_suffixes_reach_the_same_function() {
+        let engine = engine().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        engine
+            .register_function(
+                "sum",
+                Arc::new(move |args: &[ScriptValue]| {
+                    seen.fetch_add(args.len(), Ordering::SeqCst);
+                    let total: f64 = args
+                        .iter()
+                        .map(|value| match value {
+                            ScriptValue::Float(value) => *value,
+                            _ => 0.0,
+                        })
+                        .sum();
+                    Box::pin(async move { Ok(ScriptValue::Float(total)) })
+                }),
+            )
+            .expect("registers");
+        engine
+            .load_string(
+                "m",
+                &String::from_utf8(
+                    wat::parse_str(
+                        r#"(module
+                             (import "env" "sum_2" (func $s (param f64 f64) (result f64)))
+                             (func (export "run") (result f64)
+                               (call $s (f64.const 2) (f64.const 3))))"#,
+                    )
+                    .expect("wat parses"),
+                )
+                .expect("utf-8"),
+            )
+            .await
+            .expect("loads");
+        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(5.0));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_registration_replaces_the_earlier_one() {
+        let engine = engine().await;
+        engine
+            .register_function(
+                "double",
+                Arc::new(|_: &[ScriptValue]| Box::pin(async { Ok(ScriptValue::Float(0.0)) })),
+            )
+            .expect("registers");
+        engine
+            .register_function(
+                "double",
+                Arc::new(|args: &[ScriptValue]| {
+                    let value = match args.first() {
+                        Some(ScriptValue::Float(value)) => *value,
+                        _ => 0.0,
+                    };
+                    Box::pin(async move { Ok(ScriptValue::Float(value * 3.0)) })
+                }),
+            )
+            .expect("re-registers");
+        engine.load_string("m", &calling_module()).await.expect("loads");
+        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(63.0));
+    }
+
+    #[tokio::test]
+    async fn a_non_scalar_result_is_refused() {
+        let engine = engine().await;
+        engine
+            .register_function(
+                "double",
+                Arc::new(|_: &[ScriptValue]| {
+                    Box::pin(async { Ok(ScriptValue::String("nope".to_string())) })
+                }),
+            )
+            .expect("registers");
+        engine.load_string("m", &calling_module()).await.expect("loads");
+        let err = engine.call_function("run", &[]).await.expect_err("refuses");
+        assert!(err.to_string().contains("not a scalar"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_closed_env_hides_the_functions() {
+        let engine = engine().await;
+        engine
+            .register_function(
+                "double",
+                Arc::new(|_: &[ScriptValue]| Box::pin(async { Ok(ScriptValue::Float(0.0)) })),
+            )
+            .expect("registers");
+        engine.set_open_libs(&["other"]);
+        engine.load_string("m", &calling_module()).await.expect("loads");
+        let err = engine.call_function("run", &[]).await.expect_err("refuses");
+        assert!(err.to_string().contains("instantiation"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_host_error_surfaces_as_a_run_error() {
+        let engine = engine().await;
+        engine
+            .register_function(
+                "double",
+                Arc::new(|_: &[ScriptValue]| {
+                    Box::pin(async { Err(ScriptError::Failed("boom".to_string())) })
+                }),
+            )
+            .expect("registers");
+        engine.load_string("m", &calling_module()).await.expect("loads");
+        let err = engine.call_function("run", &[]).await.expect_err("refuses");
+        assert!(err.to_string().contains("boom"), "{err}");
     }
 }

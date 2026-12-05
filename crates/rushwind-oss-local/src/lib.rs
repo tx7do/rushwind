@@ -21,6 +21,9 @@ use rushwind_oss::{ListedObject, MultipartUploadId, ObjectStorage, PresignMethod
 /// under the bucket root.
 const MULTIPART_DIR: &str = ".rushwind-multipart";
 
+/// The file [`LocalStorage::health_check`] writes and removes.
+const HEALTH_PROBE: &str = ".rushwind-health";
+
 /// The counter backing the multipart upload id mint — nanos alone can
 /// collide across two begins within the same nanosecond on coarse
 /// clocks.
@@ -108,6 +111,28 @@ impl LocalStorage {
 }
 
 impl ObjectStorage for LocalStorage {
+    /// Probes the bucket root: creates it if absent, then writes and
+    /// removes a probe file.
+    ///
+    /// Creating alone is not a liveness signal — the directory exists
+    /// just as well on a read-only mount or a full volume, and
+    /// `create_dir_all` succeeds there without a single byte ever
+    /// landing. The probe file is the part that would fail.
+    fn health_check(&self) -> rushwind_oss::BoxFuture<'_, Result<(), StorageError>> {
+        Box::pin(async move {
+            tokio::fs::create_dir_all(&self.root)
+                .await
+                .map_err(|e| StorageError::Failed(format!("storage root: {e}")))?;
+            let probe = self.root.join(HEALTH_PROBE);
+            tokio::fs::write(&probe, b"")
+                .await
+                .map_err(|e| StorageError::Failed(format!("storage health: {e}")))?;
+            tokio::fs::remove_file(&probe)
+                .await
+                .map_err(|e| StorageError::Failed(format!("storage health: {e}")))
+        })
+    }
+
     fn put<'a>(
         &'a self,
         key: &'a str,
@@ -184,6 +209,14 @@ impl ObjectStorage for LocalStorage {
                 {
                     let path = entry.path();
                     if path.is_dir() {
+                        // The staging area is engine bookkeeping, not
+                        // object keys — a half-uploaded part is not
+                        // readable as an object, so listing it would
+                        // promise a key that `get` cannot serve.
+                        if path.file_name().is_some_and(|n| n == MULTIPART_DIR) && dir == self.root
+                        {
+                            continue;
+                        }
                         stack.push(path);
                         continue;
                     }
@@ -191,6 +224,11 @@ impl ObjectStorage for LocalStorage {
                         .strip_prefix(&self.root)
                         .map_err(|e| StorageError::Failed(format!("storage list: {e}")))?;
                     let key = relative.to_string_lossy().replace('\\', "/");
+                    // The health probe is engine bookkeeping too, and
+                    // its empty body is not what a caller stored.
+                    if key == HEALTH_PROBE {
+                        continue;
+                    }
                     let size = entry
                         .metadata()
                         .await
@@ -289,32 +327,39 @@ impl ObjectStorage for LocalStorage {
                     .await
                     .map_err(|e| StorageError::Failed(format!("storage multipart mkdir: {e}")))?;
             }
-            // Assembly streams part by part: memory holds one part at a
-            // time, not the object.
+            // Assembly streams part by part: the object is copied
+            // through the kernel, so memory holds a copy buffer rather
+            // than a whole part — which may be gigabytes.
+            use tokio::io::AsyncWriteExt;
             let mut object = tokio::fs::File::create(&path)
                 .await
                 .map_err(|e| StorageError::Failed(format!("storage multipart create: {e}")))?;
-            use tokio::io::AsyncWriteExt;
             for (part_number, token) in parts {
                 let part_path = staging.join(part_number.to_string());
-                let bytes = tokio::fs::read(&part_path)
-                    .await
-                    .map_err(|e| match e.kind() {
-                        std::io::ErrorKind::NotFound => StorageError::NotFound,
-                        _ => StorageError::Failed(format!("storage multipart read: {e}")),
-                    })?;
                 let expected = token.parse::<u64>().map_err(|_| {
                     StorageError::Failed(format!(
                         "storage multipart: part {part_number} carries an unrecognizable token"
                     ))
                 })?;
-                if bytes.len() as u64 != expected {
+                let mut part = tokio::fs::File::open(&part_path)
+                    .await
+                    .map_err(|e| match e.kind() {
+                        std::io::ErrorKind::NotFound => StorageError::NotFound,
+                        _ => StorageError::Failed(format!("storage multipart read: {e}")),
+                    })?;
+                // The token is the part's length at staging time; the
+                // check happens before the bytes are copied.
+                let actual = part
+                    .metadata()
+                    .await
+                    .map_err(|e| StorageError::Failed(format!("storage multipart stat: {e}")))?
+                    .len();
+                if actual != expected {
                     return Err(StorageError::Failed(format!(
                         "storage multipart: part {part_number} no longer matches its token"
                     )));
                 }
-                object
-                    .write_all(&bytes)
+                tokio::io::copy(&mut part, &mut object)
                     .await
                     .map_err(|e| StorageError::Failed(format!("storage multipart write: {e}")))?;
             }

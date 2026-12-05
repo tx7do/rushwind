@@ -29,11 +29,12 @@
 //!
 //! Divergences and limits:
 //!
-//! - `register_function` **always fails**: a runtime-registered host
-//!   callable needs `NativeFunction`, which starlark-rust keeps
-//!   `pub(crate)` — no public constructor for a native function from
-//!   a closure exists. `call_function` on script-defined functions
-//!   works.
+//! - `register_function` binds a custom `function`-typed value, not a
+//!   `NativeFunction` (starlark-rust keeps that constructor
+//!   `pub(crate)`). Calls run the host closure on the inline executor,
+//!   so host functions must complete without parking on runtime
+//!   resources; arguments and result bridge positionally through
+//!   [`ScriptValue`].
 //! - Every evaluation re-runs the accumulated script set rather than
 //!   carrying a globals dict forward: for deterministic scripts the
 //!   resulting environment is identical, but a
@@ -49,19 +50,32 @@
 //! - The bridge-out rides the value JSON serializer: data values
 //!   cross exactly as they do inbound, and anything the serializer
 //!   rejects (functions, types) bridges as `Null`.
-//! - The standard-library selection is fixed: every run evaluates
-//!   against `Globals::standard()`, the crate's Starlark
-//!   standard environment.
+//! - Every run evaluates against `Globals::standard()`, the crate's
+//!   Starlark standard environment. The sandbox face narrows the
+//!   *dialect* (what parses) rather than the globals set (what is
+//!   bound) — the two are different surfaces, and `load` is the one
+//!   switch that actually gates escape.
+//! - The quota maps to starlark-rust's tick counter, its nearest
+//!   instruction budget. A run is synchronous and cannot be
+//!   interrupted by a clock, so a timeout-only quota has no effect.
 //!
 //! # Engine matrix
 //!
 //! | Capability | Status |
 //! |:---|:---|
 //! | loader / executor / globals / modules / watch / lifecycle | implemented |
-//! | host functions (`register_function`) | rejected — starlark-rust's native-function constructor is crate-private |
-//! | sandbox / runtime hooks / sync executor / quota | not offered |
+//! | host functions (`register_function`) | implemented as a custom `function`-typed value (starlark-rust's native constructor is crate-private); inline-executor call, positional bridging |
+//! | sandbox | offered — narrows the parse dialect (`def`/`lambda`/`load` switches) |
+//! | runtime hooks | implemented (inline before each run) |
+//! | sync executor | implemented (the native path — starlark-rust is synchronous) |
+//! | quota | instruction budget only (starlark-rust's tick counter); a timeout-only quota is not representable |
 
-#![forbid(unsafe_code)]
+// Allowed rather than denied crate-wide: the host-callable value below
+// needs an `unsafe impl` for starlark's `Trace`/`Freeze` traits, which
+// the derive macros emit — and a macro expansion cannot carry an item
+// `#[allow]` that outranks a crate-level `deny`. No other item here is
+// unsafe.
+#![allow(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::HashMap;
@@ -72,16 +86,91 @@ use starlark::eval::Evaluator;
 use starlark::syntax::{AstModule, Dialect};
 use starlark::values::dict::AllocDict;
 use starlark::values::list::AllocList;
-use starlark::values::Value;
+use starlark::values::{AllocValue, Heap, StarlarkValue, Value};
 use tokio::task::AbortHandle;
 
+use rushwind_script::HostFunction;
 use rushwind_script::{
-    register_factory, BoxFuture, GlobalAccessor, ScriptEngine, ScriptError, ScriptExecutor,
-    ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource,
+    register_factory, BoxFuture, GlobalAccessor, ModuleRegistrar, Quota, QuotaController,
+    RuntimeHook, RuntimeHookRegistrar, SandboxConfigurator, ScriptEngine, ScriptError,
+    ScriptExecutor, ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource,
+    SyncExecutor,
 };
 
 /// The registry name.
 pub const NAME: &str = "starlark";
+
+/// A host function bound into a run's module.
+///
+/// starlark-rust's native-function constructor is crate-private, so the
+/// callable is a custom value of `function` type instead: [`invoke`]
+/// runs the host closure on the inline executor and bridges arguments
+/// and result positionally through [`ScriptValue`].
+///
+/// [`invoke`]: StarlarkValue::invoke
+#[derive(
+    starlark::values::NoSerialize,
+    starlark::any::ProvidesStaticType,
+    allocative::Allocative,
+)]
+struct HostCallable {
+    #[allocative(skip)]
+    function: HostFunction,
+}
+
+// The fields hold no starlark value, so tracing is a no-op; starlark
+// marks the trait `unsafe` with no safe declaration form.
+unsafe impl<'v> starlark::values::Trace<'v> for HostCallable {
+    fn trace(&mut self, _tracer: &starlark::values::Tracer<'v>) {}
+}
+
+impl std::fmt::Debug for HostCallable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostCallable")
+    }
+}
+
+impl std::fmt::Display for HostCallable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<host function>")
+    }
+}
+
+impl starlark::values::Freeze for HostCallable {
+    type Frozen = HostCallable;
+
+    fn freeze(
+        self,
+        _freezer: &starlark::values::Freezer,
+    ) -> starlark::values::FreezeResult<Self::Frozen> {
+        Ok(self)
+    }
+}
+
+impl<'v> AllocValue<'v> for HostCallable {
+    fn alloc_value(self, heap: Heap<'v>) -> Value<'v> {
+        heap.alloc_simple(self)
+    }
+}
+
+#[starlark::values::starlark_value(type = "function")]
+impl<'v> StarlarkValue<'v> for HostCallable {
+    fn invoke(
+        &self,
+        _me: Value<'v>,
+        args: &starlark::eval::Arguments<'v, '_>,
+        _eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        let heap = _eval.heap();
+        let mut bridged: Vec<ScriptValue> = Vec::new();
+        for value in args.positions(heap)? {
+            bridged.push(bridge::from_starlark(value));
+        }
+        let result = futures::executor::block_on((self.function)(bridged.as_slice()))
+            .map_err(|err| starlark::Error::new_other(anyhow::Error::msg(err.to_string())))?;
+        Ok(bridge::to_heap(heap, &result))
+    }
+}
 
 /// The `starlark` engine: [`starlark`] — starlark-rust — behind a
 /// frozen-module accumulation of the script globals.
@@ -90,10 +179,20 @@ pub struct StarlarkEngine {
     source: Mutex<Option<SharedScriptSource>>,
     scripts: Mutex<Vec<(String, String)>>,
     host_globals: Mutex<HashMap<String, ScriptValue>>,
+    /// Host functions by name, bound as globals at each run.
+    host_functions: Mutex<HashMap<String, HostFunction>>,
     frozen_globals: Mutex<Option<FrozenModule>>,
     watchers: Mutex<HashMap<String, AbortHandle>>,
     weak: Mutex<Weak<Self>>,
     last_error: Mutex<Option<ScriptError>>,
+    /// Dialect switches narrowed by the open-lib allow-list; the
+    /// standard dialect until `set_open_libs` narrows it.
+    dialect: Mutex<Dialect>,
+    /// The instruction budget for subsequent runs, if set.
+    quota: Mutex<Option<u64>>,
+    /// Hooks replayed before every run — starlark-rust evaluates
+    /// synchronously, so "the runtime" is each run's module.
+    runtime_hooks: Mutex<Vec<RuntimeHook>>,
 }
 
 impl StarlarkEngine {
@@ -106,10 +205,14 @@ impl StarlarkEngine {
             source: Mutex::new(None),
             scripts: Mutex::new(Vec::new()),
             host_globals: Mutex::new(HashMap::new()),
+            host_functions: Mutex::new(HashMap::new()),
             frozen_globals: Mutex::new(None),
             watchers: Mutex::new(HashMap::new()),
             weak: Mutex::new(Weak::new()),
             last_error: Mutex::new(None),
+            dialect: Mutex::new(Dialect::Standard),
+            quota: Mutex::new(None),
+            runtime_hooks: Mutex::new(Vec::new()),
         }
     }
 
@@ -176,9 +279,41 @@ impl StarlarkEngine {
     /// persistent script globals — is covered by
     /// the accumulated script set re-running; see the crate docs for
     /// that design note.
+    /// Binds the host functions into the run's module.
+    fn bind_functions<'v>(module: &Module<'v>, functions: &HashMap<String, HostFunction>) {
+        for (name, function) in functions {
+            module.set(name, module.heap().alloc(HostCallable {
+                function: function.clone(),
+            }));
+        }
+    }
+
     fn inject_globals<'v>(module: &Module<'v>, host: &HashMap<String, ScriptValue>) {
         for (name, value) in host {
             module.set(name, bridge::to_starlark(module, value));
+        }
+    }
+
+    /// Arms the evaluator's instruction budget. starlark-rust counts
+    /// "ticks" (loop-backed evaluation steps), the closest primitive
+    /// it has to an instruction budget; a run without a quota stays
+    /// unmetered.
+    fn meter(eval: &mut Evaluator, quota: Option<u64>) -> Result<(), ScriptError> {
+        if let Some(limit) = quota {
+            eval.set_max_tick_count(limit)
+                .map_err(|err| ScriptError::Failed(format!("starlark engine: quota: {err}")))?;
+        }
+        Ok(())
+    }
+
+    /// Maps an evaluation error, surfacing an exhausted budget as
+    /// [`ScriptError::QuotaExceeded`] rather than a generic failure.
+    fn map_eval_error(name: &str, err: starlark::Error) -> ScriptError {
+        let text = err.to_string();
+        if text.contains("ticks has been exceeded") {
+            ScriptError::QuotaExceeded
+        } else {
+            ScriptError::Failed(format!("starlark engine: exec failed: {name}: {err}"))
         }
     }
 
@@ -189,23 +324,24 @@ impl StarlarkEngine {
     /// nothing accumulated.
     fn run_scripts(
         host: &HashMap<String, ScriptValue>,
+        functions: &HashMap<String, HostFunction>,
         scripts: &[(String, String)],
+        dialect: &Dialect,
+        quota: Option<u64>,
     ) -> Result<FrozenModule, ScriptError> {
         Module::with_temp_heap(|module| {
             Self::inject_globals(&module, host);
+            Self::bind_functions(&module, functions);
             let globals = Globals::standard();
             {
                 let mut eval = Evaluator::new(&module);
+                Self::meter(&mut eval, quota)?;
                 for (name, src) in scripts {
-                    let ast =
-                        AstModule::parse(name, src.clone(), &Dialect::Standard).map_err(|err| {
-                            ScriptError::Failed(format!(
-                                "starlark engine: exec failed: {name}: {err}"
-                            ))
-                        })?;
-                    eval.eval_module(ast, &globals).map_err(|err| {
+                    let ast = AstModule::parse(name, src.clone(), dialect).map_err(|err| {
                         ScriptError::Failed(format!("starlark engine: exec failed: {name}: {err}"))
                     })?;
+                    eval.eval_module(ast, &globals)
+                        .map_err(|err| Self::map_eval_error(name, err))?;
                 }
             }
             module
@@ -231,7 +367,29 @@ impl StarlarkEngine {
             .lock()
             .expect("starlark engine host-global lock")
             .clone();
-        let outcome = Self::run_scripts(&host, &scripts);
+        let dialect = self
+            .dialect
+            .lock()
+            .expect("starlark engine dialect lock")
+            .clone();
+        let quota = *self.quota.lock().expect("starlark engine quota lock");
+        let hooks: Vec<RuntimeHook> = self
+            .runtime_hooks
+            .lock()
+            .expect("starlark engine hook lock")
+            .clone();
+        for hook in hooks {
+            if let Err(err) = futures::executor::block_on(hook()) {
+                self.set_last_error(err.clone());
+                return Err(err);
+            }
+        }
+        let functions = self
+            .host_functions
+            .lock()
+            .expect("starlark engine host-function lock")
+            .clone();
+        let outcome = Self::run_scripts(&host, &functions, &scripts, &dialect, quota);
         let frozen = match outcome {
             Ok(frozen) => frozen,
             Err(err) => {
@@ -363,6 +521,81 @@ impl ScriptEngine for StarlarkEngine {
     fn as_watcher(self: Arc<Self>) -> Option<Arc<dyn ScriptWatcher>> {
         Some(self)
     }
+
+    fn as_sandbox_configurator(self: Arc<Self>) -> Option<Arc<dyn SandboxConfigurator>> {
+        Some(self)
+    }
+
+    fn as_runtime_hook_registrar(self: Arc<Self>) -> Option<Arc<dyn RuntimeHookRegistrar>> {
+        Some(self)
+    }
+
+    fn as_sync_executor(self: Arc<Self>) -> Option<Arc<dyn SyncExecutor>> {
+        Some(self)
+    }
+
+    fn as_quota_controller(self: Arc<Self>) -> Option<Arc<dyn QuotaController>> {
+        Some(self)
+    }
+}
+
+impl SandboxConfigurator for StarlarkEngine {
+    /// Narrows the parse dialect to the named language features. The
+    /// names are starlark-rust's dialect switches, not library
+    /// namespaces: a Starlark script can only reach what it can
+    /// *parse*, and `load` (the one escape toward other modules) is
+    /// the switch that matters most. An empty list restores the
+    /// standard dialect.
+    fn set_open_libs(&self, libs: &[&str]) {
+        let mut dialect = self.dialect.lock().expect("starlark engine dialect lock");
+        *dialect = Dialect::Standard;
+        if libs.is_empty() {
+            return;
+        }
+        dialect.enable_def = false;
+        dialect.enable_lambda = false;
+        dialect.enable_load = false;
+        for lib in libs {
+            match *lib {
+                "def" => dialect.enable_def = true,
+                "lambda" => dialect.enable_lambda = true,
+                "load" => dialect.enable_load = true,
+                _ => {}
+            }
+        }
+        self.clear_last_error();
+    }
+}
+
+impl RuntimeHookRegistrar for StarlarkEngine {
+    /// Hooks accumulate and replay before every run — starlark-rust
+    /// builds a fresh module per evaluation, so "the runtime" is the
+    /// run itself and a hook runs at its head.
+    fn add_runtime_hook(&self, hook: RuntimeHook) -> Result<(), ScriptError> {
+        self.runtime_hooks
+            .lock()
+            .expect("starlark engine hook lock")
+            .push(hook);
+        self.clear_last_error();
+        Ok(())
+    }
+}
+
+impl SyncExecutor for StarlarkEngine {
+    /// The native path: starlark-rust evaluates synchronously, so the
+    /// async face is already a wrapped call — no task or channel is
+    /// involved either way.
+    fn execute_sync(&self) -> BoxFuture<'_, Result<ScriptValue, ScriptError>> {
+        self.execute()
+    }
+}
+
+impl QuotaController for StarlarkEngine {
+    /// A default quota (all-`None`) removes the bound.
+    fn set_quota(&self, quota: Quota) {
+        *self.quota.lock().expect("starlark engine quota lock") = quota.max_instructions;
+        self.clear_last_error();
+    }
 }
 
 /// The value bridge: contract values and Starlark values meeting over
@@ -407,29 +640,34 @@ mod bridge {
     /// heap. Integers clamp to 32 bits; byte strings bridge as lossy
     /// UTF-8.
     pub fn to_starlark<'v>(module: &Module<'v>, value: &ScriptValue) -> Value<'v> {
+        to_heap(module.heap(), value)
+    }
+
+    /// The heap-taking core of [`to_starlark`].
+    pub fn to_heap<'v>(heap: Heap<'v>, value: &ScriptValue) -> Value<'v> {
         match value {
             ScriptValue::Null => Value::new_none(),
-            ScriptValue::Bool(v) => module.heap().alloc(*v),
-            ScriptValue::Int(v) => module.heap().alloc(clamp_int(*v as i128)),
-            ScriptValue::UInt(v) => module.heap().alloc(clamp_int(*v as i128)),
-            ScriptValue::Float(v) => module.heap().alloc(*v),
-            ScriptValue::String(v) => module.heap().alloc(v.as_str()),
+            ScriptValue::Bool(v) => heap.alloc(*v),
+            ScriptValue::Int(v) => heap.alloc(clamp_int(*v as i128)),
+            ScriptValue::UInt(v) => heap.alloc(clamp_int(*v as i128)),
+            ScriptValue::Float(v) => heap.alloc(*v),
+            ScriptValue::String(v) => heap.alloc(v.as_str()),
             ScriptValue::Bytes(v) => {
                 let lossy = String::from_utf8_lossy(v);
-                module.heap().alloc(lossy.as_ref())
+                heap.alloc(lossy.as_ref())
             }
-            ScriptValue::Array(items) => module.heap().alloc(AllocList(
+            ScriptValue::Array(items) => heap.alloc(AllocList(
                 items
                     .iter()
-                    .map(|item| to_starlark(module, item))
+                    .map(|item| to_heap(heap, item))
                     .collect::<Vec<Value>>(),
             )),
-            ScriptValue::Map(map) => module.heap().alloc(AllocDict(
+            ScriptValue::Map(map) => heap.alloc(AllocDict(
                 map.iter()
                     .map(|(k, v)| {
                         (
-                            to_starlark(module, &ScriptValue::String(k.clone())),
-                            to_starlark(module, v),
+                            to_heap(heap, &ScriptValue::String(k.clone())),
+                            to_heap(heap, v),
                         )
                     })
                     .collect::<Vec<(Value, Value)>>(),
@@ -606,17 +844,25 @@ impl rushwind_script::FunctionRegistrar for StarlarkEngine {
     /// Always fails — see the crate docs: starlark-rust keeps its
     /// native-function constructor crate-private, so a runtime host
     /// callable cannot be built.
-    fn register_function(
-        &self,
-        _name: &str,
-        _function: rushwind_script::HostFunction,
-    ) -> Result<(), ScriptError> {
-        let err = ScriptError::Failed(
-            "starlark engine: host functions are unavailable — starlark-rust's native-function constructor is crate-private"
-                .to_string(),
-        );
-        self.set_last_error(err.clone());
-        Err(err)
+    /// Stores the function; it binds as a global at the next run,
+    /// beside the registered globals.
+    ///
+    /// starlark-rust keeps its native-function constructor
+    /// crate-private, so the function is bound as a custom
+    /// `StarlarkValue` of `function` type instead: calling it runs the
+    /// host closure on the inline executor (the run is synchronous, so
+    /// host functions must complete without parking on runtime
+    /// resources) and bridges arguments and result through
+    /// [`ScriptValue`] positionally. A later registration under the
+    /// same name replaces the earlier one.
+    fn register_function(&self, name: &str, function: HostFunction) -> Result<(), ScriptError> {
+        self.guard_initialized()?;
+        self.host_functions
+            .lock()
+            .expect("starlark engine host-function lock")
+            .insert(name.to_string(), function);
+        self.clear_last_error();
+        Ok(())
     }
 
     fn call_function<'a>(
@@ -636,25 +882,36 @@ impl rushwind_script::FunctionRegistrar for StarlarkEngine {
                 .lock()
                 .expect("starlark engine host-global lock")
                 .clone();
+            let dialect = self
+                .dialect
+                .lock()
+                .expect("starlark engine dialect lock")
+                .clone();
+            let quota = *self.quota.lock().expect("starlark engine quota lock");
+            let functions = self
+                .host_functions
+                .lock()
+                .expect("starlark engine host-function lock")
+                .clone();
             let outcome = Module::with_temp_heap(|module| {
                 Self::inject_globals(&module, &host);
+                Self::bind_functions(&module, &functions);
                 // The accumulated script set defines the function
                 // again in this run's module.
                 {
                     let globals = Globals::standard();
                     let mut eval = Evaluator::new(&module);
+                    Self::meter(&mut eval, quota)?;
                     for (script_name, src) in &scripts {
-                        let ast = AstModule::parse(script_name, src.clone(), &Dialect::Standard)
-                            .map_err(|err| {
+                        let ast = AstModule::parse(script_name, src.clone(), &dialect).map_err(
+                            |err| {
                                 ScriptError::Failed(format!(
                                     "starlark engine: exec failed: {script_name}: {err}"
                                 ))
-                            })?;
-                        eval.eval_module(ast, &globals).map_err(|err| {
-                            ScriptError::Failed(format!(
-                                "starlark engine: exec failed: {script_name}: {err}"
-                            ))
-                        })?;
+                            },
+                        )?;
+                        eval.eval_module(ast, &globals)
+                            .map_err(|err| Self::map_eval_error(script_name, err))?;
                     }
                 }
                 let Some(function) = module.get(name) else {
