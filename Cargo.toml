@@ -223,7 +223,7 @@ prost-build = "0.14"
 pbjson = "0.9"
 pbjson-types = "0.9"
 pbjson-build = "0.9"
-protox = "0.9"
+protox = "0.10"
 # 部署服务桥(rushwind-storage-seaorm-support)的查询语法解析:与下游两仓同一钉子。
 rust-utils = { git = "https://github.com/tx7do/rust-utils", rev = "8c24baf4e6ab419621a299a5f18e349562382fca", features = ["json"] }
 serde = "1"
