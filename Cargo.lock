@@ -6960,7 +6960,7 @@ dependencies = [
 name = "rushwind-authn-basicauth"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "rushwind-authn",
  "serde_json",
 ]
@@ -6971,7 +6971,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
- "base64 0.22.1",
+ "base64 0.23.1",
  "rushwind-authn",
  "rushwind-http-binding",
  "serde_json",
@@ -7037,7 +7037,7 @@ dependencies = [
 name = "rushwind-authn-webauthn"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "p256",
  "rushwind-authn",
  "serde",
@@ -7164,7 +7164,7 @@ dependencies = [
 name = "rushwind-broker-azuresb"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "hmac 0.13.0",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -7181,7 +7181,7 @@ dependencies = [
 name = "rushwind-broker-gcpubsub"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "reqwest 0.12.28",
  "rushwind-broker",
  "rushwind-testkit",
@@ -7247,7 +7247,7 @@ dependencies = [
 name = "rushwind-broker-nsq"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "rushwind-broker",
  "rushwind-testkit",
  "rushwind-transport",
@@ -7313,7 +7313,7 @@ dependencies = [
 name = "rushwind-broker-sqs"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "form_urlencoded",
  "hmac 0.13.0",
  "md-5",
@@ -7434,7 +7434,7 @@ dependencies = [
 name = "rushwind-config-consul"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "reqwest 0.12.28",
  "rushwind-config",
  "rushwind-transport",
@@ -7660,7 +7660,7 @@ name = "rushwind-http-binding"
 version = "0.1.0"
 dependencies = [
  "axum 0.8.9",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "form_urlencoded",
  "prost 0.14.6",
@@ -8760,7 +8760,7 @@ dependencies = [
 name = "rushwind-vector-neo4j"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "reqwest 0.12.28",
  "rushwind-testkit",
  "rushwind-vector",
@@ -9556,7 +9556,7 @@ checksum = "7bd22781911de0ca6debda95f073c8f18bec65d1a94f1fa9573f3102e514cea4"
 dependencies = [
  "ahash",
  "annotate-snippets 0.12.18",
- "base64 0.22.1",
+ "base64 0.21.7",
  "encoding_rs_io",
  "getrandom 0.3.4",
  "granit-parser",
