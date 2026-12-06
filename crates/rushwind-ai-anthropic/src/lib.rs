@@ -150,16 +150,19 @@ impl AnthropicClient {
             response: Some(response),
             ..SseState::default()
         };
-        Ok(Box::pin(futures::stream::unfold(state, |mut state| async move {
-            match state.advance().await {
-                Ok(Some(event)) => Some((Ok(event), state)),
-                Ok(None) => None,
-                Err(e) => {
-                    state.done = true;
-                    Some((Err(e), state))
+        Ok(Box::pin(futures::stream::unfold(
+            state,
+            |mut state| async move {
+                match state.advance().await {
+                    Ok(Some(event)) => Some((Ok(event), state)),
+                    Ok(None) => None,
+                    Err(e) => {
+                        state.done = true;
+                        Some((Err(e), state))
+                    }
                 }
-            }
-        })))
+            },
+        )))
     }
 
     /// The `/v1/messages` request body.
@@ -228,8 +231,8 @@ impl AnthropicClient {
                 body: text,
             });
         }
-        let wire: MessageWire = serde_json::from_str(&text)
-            .map_err(|e| AiError::Decode(format!("{e}: {text}")))?;
+        let wire: MessageWire =
+            serde_json::from_str(&text).map_err(|e| AiError::Decode(format!("{e}: {text}")))?;
         Ok(wire.into_response())
     }
 }
@@ -314,10 +317,7 @@ fn tool_json(tool: &rushwind_ai::Tool) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert("name".to_string(), serde_json::json!(tool.function.name));
     if let Some(description) = &tool.function.description {
-        map.insert(
-            "description".to_string(),
-            serde_json::json!(description),
-        );
+        map.insert("description".to_string(), serde_json::json!(description));
     }
     map.insert(
         "input_schema".to_string(),
@@ -420,6 +420,7 @@ fn map_stop_reason(reason: String) -> String {
 
 /// The SSE assembly state: a line buffer, the pending events, the
 /// open tool-use block, and the finish reason/usage tail.
+#[derive(Default)]
 struct SseState {
     /// The open response body; `None` in unit tests, which feed bytes
     /// directly.
@@ -433,21 +434,6 @@ struct SseState {
     usage: Option<Usage>,
     finished: bool,
     done: bool,
-}
-
-impl Default for SseState {
-    fn default() -> Self {
-        Self {
-            response: None,
-            buffer: String::new(),
-            pending: VecDeque::new(),
-            tool: None,
-            stop_reason: None,
-            usage: None,
-            finished: false,
-            done: false,
-        }
-    }
 }
 
 impl SseState {
@@ -533,19 +519,18 @@ impl SseState {
                 // A tool block completes here: the accumulated argument
                 // fragments become one whole call.
                 if let Some((_, id, name, arguments)) = self.tool.take() {
-                    self.pending
-                        .push_back(ChatStreamEvent::ToolCall(ToolCall {
-                            id,
-                            kind: ToolKind::Function,
-                            function: ToolCallFunction {
-                                name,
-                                arguments: if arguments.is_empty() {
-                                    "{}".to_string()
-                                } else {
-                                    arguments
-                                },
+                    self.pending.push_back(ChatStreamEvent::ToolCall(ToolCall {
+                        id,
+                        kind: ToolKind::Function,
+                        function: ToolCallFunction {
+                            name,
+                            arguments: if arguments.is_empty() {
+                                "{}".to_string()
+                            } else {
+                                arguments
                             },
-                        }));
+                        },
+                    }));
                 }
             }
             "message_delta" => {
@@ -617,10 +602,7 @@ mod tests {
         let body = client()
             .request_body(
                 &ChatRequest {
-                    messages: vec![
-                        Message::system("be terse"),
-                        Message::user("hi"),
-                    ],
+                    messages: vec![Message::system("be terse"), Message::user("hi")],
                     ..ChatRequest::default()
                 },
                 false,
@@ -748,8 +730,10 @@ mod tests {
 
     #[test]
     fn the_stream_events_assemble() {
-        let mut state = SseState::default();
-        state.done = true;
+        let mut state = SseState {
+            done: true,
+            ..SseState::default()
+        };
         let lines = concat!(
             "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n",
             "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\"}}\n",
@@ -802,7 +786,9 @@ mod tests {
     fn a_partial_line_waits_for_its_newline() {
         let mut state = SseState::default();
         state
-            .feed(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"te")
+            .feed(
+                b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"te",
+            )
             .expect("feeds");
         assert!(state.pending.is_empty());
         state.feed(b"xt\":\"a\"}}\n").expect("feeds");

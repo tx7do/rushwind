@@ -864,7 +864,7 @@ impl RecursiveCte for MongoRepo {
             let mut reachable: Vec<Document> = Vec::new();
             while cursor.advance().await.map_err(|e| self.map_err(e))? {
                 let document = cursor.deserialize_current().map_err(|e| self.map_err(e))?;
-                if let Some(list) = document.get_array("rushwind_reachable").ok() {
+                if let Ok(list) = document.get_array("rushwind_reachable") {
                     for entry in list {
                         if let Bson::Document(entry) = entry {
                             reachable.push(entry.clone());

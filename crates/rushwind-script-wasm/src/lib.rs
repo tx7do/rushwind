@@ -66,11 +66,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use wasmi::{Engine, Global, Instance, Linker, Module, Mutability, Store, Val, ValType};
 
-use futures::StreamExt;
 use rushwind_script::{
-    register_factory, BoxFuture, HostFunction, Quota, QuotaController, RuntimeHook, RuntimeHookRegistrar,
-    SandboxConfigurator, ScriptEngine, ScriptError, ScriptExecutor, ScriptLoader,
-    ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
+    register_factory, BoxFuture, HostFunction, Quota, QuotaController, RuntimeHook,
+    RuntimeHookRegistrar, SandboxConfigurator, ScriptEngine, ScriptError, ScriptExecutor,
+    ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
 };
 
 /// The fuel granted to a run with no quota set — a metered store
@@ -116,15 +115,19 @@ fn bind_host_function(linker: &mut Linker<HostState>, name: &str) -> Result<(), 
     // Every trampoline shares this body: resolve by name, run on the
     // inline executor, marshal the scalar result back.
     let bound_name = name.clone();
-    let bound = move |caller: wasmi::Caller<'_, HostState>, args: &[f64]| -> Result<f64, wasmi::Error> {
+    let bound = move |caller: wasmi::Caller<'_, HostState>,
+                      args: &[f64]|
+          -> Result<f64, wasmi::Error> {
         let function = caller
             .data()
             .functions
             .get(caller.data().index_of(&bound_name).unwrap_or(usize::MAX))
             .cloned()
             .ok_or_else(|| wasmi::Error::new(format!("wasm engine: {bound_name} is not bound")))?;
-        let bridged: Vec<ScriptValue> =
-            args.iter().map(|value| ScriptValue::Float(*value)).collect();
+        let bridged: Vec<ScriptValue> = args
+            .iter()
+            .map(|value| ScriptValue::Float(*value))
+            .collect();
         let result = futures::executor::block_on(function(&bridged))
             .map_err(|err| wasmi::Error::new(err.to_string()))?;
         script_scalar_to_f64(&result).ok_or_else(|| {
@@ -139,9 +142,11 @@ fn bind_host_function(linker: &mut Linker<HostState>, name: &str) -> Result<(), 
         .map_err(|err| label(&name, err))?;
     let one = bound.clone();
     linker
-        .func_wrap(GLOBAL_MODULE, &format!("{name}_1"), move |c: wasmi::Caller<'_, HostState>, a: f64| {
-            one(c, &[a])
-        })
+        .func_wrap(
+            GLOBAL_MODULE,
+            &format!("{name}_1"),
+            move |c: wasmi::Caller<'_, HostState>, a: f64| one(c, &[a]),
+        )
         .map_err(|err| label(&name, err))?;
     let two = bound.clone();
     linker
@@ -264,7 +269,7 @@ impl WasmEngine {
             .lock()
             .expect("wasm engine open-lib lock")
             .as_ref()
-            .is_none_or(|keep| keep.iter().any(|lib| lib == GLOBAL_MODULE));
+            .map_or(true, |keep| keep.iter().any(|lib| lib == GLOBAL_MODULE));
         if env_open {
             let globals = self.globals.lock().expect("wasm engine globals lock");
             for (name, value) in globals.iter() {
@@ -490,8 +495,7 @@ impl ScriptEngine for WasmEngine {
                 // synchronous interpreter).
                 let mut config = wasmi::Config::default();
                 config.consume_fuel(true);
-                *self.engine.lock().expect("wasm engine handle lock") =
-                    Some(Engine::new(&config));
+                *self.engine.lock().expect("wasm engine handle lock") = Some(Engine::new(&config));
                 Ok(())
             }
         };
@@ -609,7 +613,7 @@ impl WasmEngine {
     /// Aborts every live watcher (called from `close`).
     fn stop_all_watchers(&self) {
         let mut watchers = self.watchers.lock().expect("wasm engine watcher lock");
-        let handles: Vec<_> = watchers.values().map(|handle| handle.clone()).collect();
+        let handles: Vec<_> = watchers.values().cloned().collect();
         watchers.clear();
         drop(watchers);
         for handle in handles {
@@ -1319,7 +1323,10 @@ mod tests {
     #[tokio::test]
     async fn an_empty_open_lib_list_restores_the_open_default() {
         let engine = Arc::new(WasmEngine::new());
-        let sandbox = engine.clone().as_sandbox_configurator().expect("sandbox face");
+        let sandbox = engine
+            .clone()
+            .as_sandbox_configurator()
+            .expect("sandbox face");
         sandbox.set_open_libs(&["other"]);
         sandbox.set_open_libs(&[]);
         engine.init().await.expect("init");
@@ -1330,7 +1337,10 @@ mod tests {
             .load_string("m", GLOBAL_MODULE_BYTES)
             .await
             .expect("compile");
-        assert_eq!(engine.call_function("get", &[]).await.expect("call"), ScriptValue::Int(42));
+        assert_eq!(
+            engine.call_function("get", &[]).await.expect("call"),
+            ScriptValue::Int(42)
+        );
     }
 
     #[tokio::test]
@@ -1436,8 +1446,14 @@ mod host_function_tests {
                 }),
             )
             .expect("registers");
-        engine.load_string("m", &calling_module()).await.expect("loads");
-        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(42.0));
+        engine
+            .load_string("m", &calling_module())
+            .await
+            .expect("loads");
+        assert_eq!(
+            engine.call_function("run", &[]).await.expect("runs"),
+            ScriptValue::Float(42.0)
+        );
     }
 
     #[tokio::test]
@@ -1477,7 +1493,10 @@ mod host_function_tests {
             )
             .await
             .expect("loads");
-        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(5.0));
+        assert_eq!(
+            engine.call_function("run", &[]).await.expect("runs"),
+            ScriptValue::Float(5.0)
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
@@ -1502,8 +1521,14 @@ mod host_function_tests {
                 }),
             )
             .expect("re-registers");
-        engine.load_string("m", &calling_module()).await.expect("loads");
-        assert_eq!(engine.call_function("run", &[]).await.expect("runs"), ScriptValue::Float(63.0));
+        engine
+            .load_string("m", &calling_module())
+            .await
+            .expect("loads");
+        assert_eq!(
+            engine.call_function("run", &[]).await.expect("runs"),
+            ScriptValue::Float(63.0)
+        );
     }
 
     #[tokio::test]
@@ -1517,7 +1542,10 @@ mod host_function_tests {
                 }),
             )
             .expect("registers");
-        engine.load_string("m", &calling_module()).await.expect("loads");
+        engine
+            .load_string("m", &calling_module())
+            .await
+            .expect("loads");
         let err = engine.call_function("run", &[]).await.expect_err("refuses");
         assert!(err.to_string().contains("not a scalar"), "{err}");
     }
@@ -1532,7 +1560,10 @@ mod host_function_tests {
             )
             .expect("registers");
         engine.set_open_libs(&["other"]);
-        engine.load_string("m", &calling_module()).await.expect("loads");
+        engine
+            .load_string("m", &calling_module())
+            .await
+            .expect("loads");
         let err = engine.call_function("run", &[]).await.expect_err("refuses");
         assert!(err.to_string().contains("instantiation"), "{err}");
     }
@@ -1548,7 +1579,10 @@ mod host_function_tests {
                 }),
             )
             .expect("registers");
-        engine.load_string("m", &calling_module()).await.expect("loads");
+        engine
+            .load_string("m", &calling_module())
+            .await
+            .expect("loads");
         let err = engine.call_function("run", &[]).await.expect_err("refuses");
         assert!(err.to_string().contains("boom"), "{err}");
     }

@@ -240,7 +240,10 @@ impl CassandraRepo {
                     // JSON columns store their canonical text — parse
                     // it back into the contract's kinds.
                     rushwind_storage::ColumnKind::Json => json_text_to_value(text),
-                    rushwind_storage::ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
+                    rushwind_storage::ColumnKind::Bool => Value::Bool(
+                        rushwind_storage::parse_bool(text)
+                            .ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?,
+                    ),
                     rushwind_storage::ColumnKind::Int => Value::Int(
                         text.parse()
                             .map_err(|_| StorageError::Backend(format!("int64 from {text:?}")))?,
@@ -393,14 +396,14 @@ impl CassandraRepo {
     ) -> Result<Vec<(Record, u32)>, StorageError> {
         let tenant = self.tenant_rule(ctx)?;
         let rows = self.fetch_bucket().await?;
-        Ok(walk_descendants(
+        walk_descendants(
             &rows,
             &self.schema.primary_key,
             parent_column,
             root,
             max_depth,
             |row| visible(&tenant, ctx, row),
-        )?)
+        )
     }
 
     async fn ancestors_async(
@@ -411,13 +414,9 @@ impl CassandraRepo {
     ) -> Result<Vec<Record>, StorageError> {
         let tenant = self.tenant_rule(ctx)?;
         let rows = self.fetch_bucket().await?;
-        Ok(walk_ancestors(
-            &rows,
-            &self.schema.primary_key,
-            parent_column,
-            id,
-            |row| visible(&tenant, ctx, row),
-        )?)
+        walk_ancestors(&rows, &self.schema.primary_key, parent_column, id, |row| {
+            visible(&tenant, ctx, row)
+        })
     }
 
     async fn list_async(
@@ -1183,14 +1182,18 @@ mod tree_tests {
     #[test]
     fn a_cycle_is_reported() {
         let rows = vec![row(1, Some(2)), row(2, Some(1))];
-        let error = walk_descendants(&rows, "id", "parent_id", 1, None, |_| true).expect_err("cycle");
+        let error =
+            walk_descendants(&rows, "id", "parent_id", 1, None, |_| true).expect_err("cycle");
         assert!(format!("{error}").contains("cycle"), "{error:?}");
     }
 
     #[test]
     fn ancestors_come_root_first_and_exclude_the_row() {
         let out = walk_ancestors(&tree(), "id", "parent_id", 5, |_| true).expect("walk");
-        let ids: Vec<_> = out.iter().map(|r| r.get("id").and_then(Value::as_i64)).collect();
+        let ids: Vec<_> = out
+            .iter()
+            .map(|r| r.get("id").and_then(Value::as_i64))
+            .collect();
         assert_eq!(ids, vec![Some(1), Some(2), Some(4)]);
     }
 

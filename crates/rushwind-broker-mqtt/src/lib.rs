@@ -2,9 +2,11 @@
 //!
 //! # The wire behavior
 //!
-//! Publishes default to QoS 1 without
-//! the retain flag and carry **only the payload** — headers and
-//! metadata have no MQTT 3.1.1 carrier, so they are dropped.
+//! Publishes default to QoS 1 without the retain flag. A headerless
+//! message rides the bare payload; MQTT 3.1.1 has no header carrier,
+//! so a message *with* headers rides a JSON envelope
+//! (`{"headers":…,"payload":[bytes]}`) that the delivery side decodes
+//! back into headers. Message ids have no carrier and are dropped.
 //! Subscriptions default to QoS 1 and follow
 //! MQTT topic filters (`+` single-level, `#` multi-level); incoming
 //! publishes are routed to every handler whose filter matches.
@@ -611,7 +613,7 @@ impl Broker for MqttBroker {
             }
             // QoS 1 without retain. MQTT 3.1.1 has no header carrier,
             // so a message that *has* headers rides a JSON envelope
-            // (`{"headers":…,"payload":<base64>}`); a headerless
+            // (`{"headers":…,"payload":[bytes]}`); a headerless
             // message keeps the bare-payload wire shape.
             let body = encode_body(&message)?;
             client

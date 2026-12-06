@@ -236,7 +236,6 @@ impl Source for ApolloSource {
 
     /// Long-poll watch: the notifications/v2 loop pushes the
     /// namespace's value whenever its canonical bytes changed.
-
     /// Signal-mode watch: the value-mode loop's ticks with the values
     /// dropped — the caller re-reads via [`Source::load`].
     fn watch<'a>(

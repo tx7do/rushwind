@@ -91,10 +91,9 @@ use tokio::task::AbortHandle;
 
 use rushwind_script::HostFunction;
 use rushwind_script::{
-    register_factory, BoxFuture, GlobalAccessor, ModuleRegistrar, Quota, QuotaController,
-    RuntimeHook, RuntimeHookRegistrar, SandboxConfigurator, ScriptEngine, ScriptError,
-    ScriptExecutor, ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource,
-    SyncExecutor,
+    register_factory, BoxFuture, GlobalAccessor, Quota, QuotaController, RuntimeHook,
+    RuntimeHookRegistrar, SandboxConfigurator, ScriptEngine, ScriptError, ScriptExecutor,
+    ScriptLoader, ScriptValue, ScriptWatcher, SharedEngine, SharedScriptSource, SyncExecutor,
 };
 
 /// The registry name.
@@ -109,9 +108,7 @@ pub const NAME: &str = "starlark";
 ///
 /// [`invoke`]: StarlarkValue::invoke
 #[derive(
-    starlark::values::NoSerialize,
-    starlark::any::ProvidesStaticType,
-    allocative::Allocative,
+    starlark::values::NoSerialize, starlark::any::ProvidesStaticType, allocative::Allocative,
 )]
 struct HostCallable {
     #[allocative(skip)]
@@ -282,9 +279,12 @@ impl StarlarkEngine {
     /// Binds the host functions into the run's module.
     fn bind_functions<'v>(module: &Module<'v>, functions: &HashMap<String, HostFunction>) {
         for (name, function) in functions {
-            module.set(name, module.heap().alloc(HostCallable {
-                function: function.clone(),
-            }));
+            module.set(
+                name,
+                module.heap().alloc(HostCallable {
+                    function: function.clone(),
+                }),
+            );
         }
     }
 

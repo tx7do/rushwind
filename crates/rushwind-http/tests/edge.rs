@@ -273,16 +273,18 @@ async fn request_id_is_echoed_and_stamped_on_the_response() {
     assert!(minted.chars().all(|c| c.is_ascii_hexdigit()));
 }
 
-/// A zero budget leaves no room for any await: a handler that yields
-/// once answers 504. (One that completes inside the first poll still
-/// succeeds — `timeout` polls before it starts its timer.)
+/// A zero budget leaves no room for any await: a handler that never
+/// completes on its own answers 504. (One that completes inside the
+/// first poll still succeeds — `timeout` polls before it starts its
+/// timer, so a merely-sleeping handler is a race against the clock
+/// tick; `pending` can only end by the timer.)
 #[tokio::test]
 async fn a_zero_timeout_budget_answers_immediately() {
     let app = with_timeout(
         protected_router().route(
             "/slow",
             get(|| async {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                std::future::pending::<()>().await;
                 "ok"
             }),
         ),
@@ -308,7 +310,10 @@ async fn an_oversized_request_id_is_replaced_by_a_minted_one() {
         .insert("x-request-id", long.parse().unwrap());
     let response = send(app.clone(), request).await;
     assert_ne!(response.headers()["x-request-id"], &long[..]);
-    assert_eq!(response.headers()["x-request-id"].to_str().unwrap().len(), 32);
+    assert_eq!(
+        response.headers()["x-request-id"].to_str().unwrap().len(),
+        32
+    );
 
     // Exactly at the cap it is still honoured.
     let at_cap = "y".repeat(MAX_REQUEST_ID_LEN);

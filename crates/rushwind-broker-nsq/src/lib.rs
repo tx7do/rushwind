@@ -192,7 +192,7 @@ impl Broker for NsqBroker {
                 return Err(BrokerError::NotConnected);
             }
             check_name("topic", topic)?;
-            check_name("channel", &self.inner.options.channel_id);
+            check_name("channel", &self.inner.options.channel_id)?;
             let shared = Arc::new(SubscriptionShared {
                 stopped: AtomicBool::new(false),
             });

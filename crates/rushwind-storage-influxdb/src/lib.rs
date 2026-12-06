@@ -347,7 +347,8 @@ impl InfluxRepo {
     /// Every row of the table, unfiltered — the traversal input for the
     /// hierarchy walk, which must cross rows the viewer cannot see.
     async fn raw_rows(&self) -> Result<Vec<Record>, StorageError> {
-        self.query_records(&influx::select_all(&self.schema.table)).await
+        self.query_records(&influx::select_all(&self.schema.table))
+            .await
     }
 
     async fn descendants_async(
@@ -359,14 +360,14 @@ impl InfluxRepo {
     ) -> Result<Vec<(Record, u32)>, StorageError> {
         let tenant = self.tenant_rule(ctx)?;
         let rows = self.raw_rows().await?;
-        Ok(walk_descendants(
+        walk_descendants(
             &rows,
             &self.schema.primary_key,
             parent_column,
             root,
             max_depth,
             |row| is_visible(&tenant, ctx, row),
-        )?)
+        )
     }
 
     async fn ancestors_async(
@@ -377,13 +378,9 @@ impl InfluxRepo {
     ) -> Result<Vec<Record>, StorageError> {
         let tenant = self.tenant_rule(ctx)?;
         let rows = self.raw_rows().await?;
-        Ok(walk_ancestors(
-            &rows,
-            &self.schema.primary_key,
-            parent_column,
-            id,
-            |row| is_visible(&tenant, ctx, row),
-        )?)
+        walk_ancestors(&rows, &self.schema.primary_key, parent_column, id, |row| {
+            is_visible(&tenant, ctx, row)
+        })
     }
 
     // ---- async implementations ----------------------------------------------
@@ -1003,8 +1000,7 @@ mod tree_tests {
     #[test]
     fn the_depth_cap_truncates() {
         let rows = vec![row(1, None), row(2, Some(1)), row(3, Some(2))];
-        let out =
-            walk_descendants(&rows, "id", "parent_id", 1, Some(1), |_| true).expect("walk");
+        let out = walk_descendants(&rows, "id", "parent_id", 1, Some(1), |_| true).expect("walk");
         assert_eq!(keys(&out), vec![(2, 1)]);
     }
 

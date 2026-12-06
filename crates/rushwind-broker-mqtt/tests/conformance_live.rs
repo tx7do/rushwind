@@ -57,10 +57,10 @@ async fn publish_subscribes_and_delivers() {
     subscriber.unsubscribe().await.expect("unsubscribe");
 }
 
-/// The payload-only rule: headers and metadata have no MQTT 3.1.1
-/// carrier, so they are absent on delivery.
+/// The header carrier: headers have no MQTT 3.1.1 field, so they ride
+/// a JSON envelope; ids have no carrier at all and are dropped.
 #[tokio::test]
-async fn deliveries_carry_payload_only() {
+async fn deliveries_carry_headers_through_the_envelope() {
     let broker = broker();
     broker.connect().await.expect("broker connects");
 
@@ -70,7 +70,7 @@ async fn deliveries_carry_payload_only() {
         .await
         .expect("subscribe must succeed");
 
-    let mut message = Message::from_payload(b"body".to_vec()).with_header("drop", "me");
+    let mut message = Message::from_payload(b"body".to_vec()).with_header("keep", "me");
     message.id = "dropped-too".to_string();
     broker
         .publish("probe/payload-only", message)
@@ -81,7 +81,7 @@ async fn deliveries_carry_payload_only() {
         .await
         .expect("delivery arrives")
         .expect("channel open");
-    assert!(event.message().headers.is_empty(), "headers are dropped");
+    assert_eq!(event.message().headers.get("keep"), Some(&"me".to_string()));
     assert!(event.message().id.is_empty(), "ids are not carried");
     assert_eq!(event.message().payload, b"body".to_vec());
     event.ack().await.expect("ack is a no-op on mqtt");

@@ -183,9 +183,8 @@ impl WebauthnAuthenticator {
         URL_SAFE_NO_PAD
             .decode(value)
             .map_err(|_| AuthnError::InvalidToken)
-            .map(|bytes| {
+            .inspect(|_| {
                 let _ = field;
-                bytes
             })
     }
 
@@ -221,7 +220,7 @@ impl Authenticator for WebauthnAuthenticator {
         if client.challenge != self.options.challenge {
             return Err(AuthnError::Unauthenticated);
         }
-        if !self.options.origins.iter().any(|o| *o == client.origin) {
+        if !self.options.origins.contains(&client.origin) {
             return Err(AuthnError::Unauthenticated);
         }
 
@@ -238,10 +237,12 @@ impl Authenticator for WebauthnAuthenticator {
             return Err(AuthnError::Unauthenticated);
         }
 
-        let credential = self.credential(&envelope.id).ok_or(AuthnError::Unauthenticated)?;
+        let credential = self
+            .credential(&envelope.id)
+            .ok_or(AuthnError::Unauthenticated)?;
         let key_der = Self::decode("public_key", &credential.public_key)?;
-        let key = VerifyingKey::from_public_key_der(&key_der)
-            .map_err(|_| AuthnError::GetKeyFailed)?;
+        let key =
+            VerifyingKey::from_public_key_der(&key_der).map_err(|_| AuthnError::GetKeyFailed)?;
         let signature = Signature::from_der(&signature).map_err(|_| AuthnError::Unauthenticated)?;
 
         // The signed message: authenticatorData ‖ SHA-256(clientDataJSON).

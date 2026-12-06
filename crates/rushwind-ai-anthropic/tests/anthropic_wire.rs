@@ -11,10 +11,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
-use rushwind_ai::{
-    AiError, ChatModel, ChatRequest, CloudConfig, Config, Message, ModelType, StreamingChatModel,
-    Tool,
-};
+use rushwind_ai::{AiError, ChatModel, ChatRequest, CloudConfig, Config, Message, ModelType, Tool};
 use rushwind_ai_anthropic::{AnthropicClient, ChatStreamEvent};
 
 /// What one request looked like on the wire.

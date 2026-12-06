@@ -250,13 +250,12 @@ async fn list(
 }
 
 /// The hierarchy face, or the 501 explaining why it is missing.
-fn hierarchy<'a>(
-    api: &'a CrudApi,
-) -> Result<(&'a str, &'a dyn rushwind_storage::RecursiveCte), Response> {
-    let column = api
-        .parent_column
-        .as_deref()
-        .ok_or_else(|| error_response(StorageError::Unsupported("hierarchy routes not mounted".into())))?;
+fn hierarchy(api: &CrudApi) -> Result<(&str, &dyn rushwind_storage::RecursiveCte), Response> {
+    let column = api.parent_column.as_deref().ok_or_else(|| {
+        error_response(StorageError::Unsupported(
+            "hierarchy routes not mounted".into(),
+        ))
+    })?;
     let face = api.repo.recursive_cte().ok_or_else(|| {
         error_response(StorageError::Unsupported(
             "the engine carries no recursive-CTE face".into(),
@@ -272,7 +271,9 @@ async fn descendants(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(id) = parse_id(&id) else {
-        return error_response(StorageError::InvalidQuery("the id must be an integer".into()));
+        return error_response(StorageError::InvalidQuery(
+            "the id must be an integer".into(),
+        ));
     };
     let (column, face) = match hierarchy(&api) {
         Ok(pair) => pair,
@@ -311,7 +312,9 @@ async fn ancestors(
     Path(id): Path<String>,
 ) -> Response {
     let Some(id) = parse_id(&id) else {
-        return error_response(StorageError::InvalidQuery("the id must be an integer".into()));
+        return error_response(StorageError::InvalidQuery(
+            "the id must be an integer".into(),
+        ));
     };
     let (column, face) = match hierarchy(&api) {
         Ok(pair) => pair,
@@ -417,8 +420,7 @@ async fn batch_create(
     };
     match api.repo.batch_create(api.ctx(viewer), rows).await {
         Ok(stored) => {
-            let items: Vec<serde_json::Value> =
-                stored.iter().map(json::record_to_json).collect();
+            let items: Vec<serde_json::Value> = stored.iter().map(json::record_to_json).collect();
             (StatusCode::CREATED, Json(json!({ "items": items }))).into_response()
         }
         Err(error) => error_response(error),
@@ -437,8 +439,7 @@ async fn batch_upsert(
     };
     match api.repo.batch_upsert(api.ctx(viewer), rows).await {
         Ok(stored) => {
-            let items: Vec<serde_json::Value> =
-                stored.iter().map(json::record_to_json).collect();
+            let items: Vec<serde_json::Value> = stored.iter().map(json::record_to_json).collect();
             (StatusCode::OK, Json(json!({ "items": items }))).into_response()
         }
         Err(error) => error_response(error),
