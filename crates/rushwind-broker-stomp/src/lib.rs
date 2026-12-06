@@ -158,8 +158,11 @@ const FRAME_CHANNEL_CAPACITY: usize = 1024;
 /// messages; this sits well above that while refusing the
 /// attacker-chosen `content-length: 999999999999` allocation.
 const MAX_FRAME_BODY: usize = 16 * 1024 * 1024;
-/// The reply-destination prefix request-reply mints per call.
-const REQUEST_REPLY_PREFIX: &str = "rushwind/request-reply/";
+/// The reply-destination prefix request-reply mints per call. Dotted,
+/// not slashed: the destination is `/topic/<name>`, and RabbitMQ's STOMP
+/// plugin rejects a `/` inside the name ("is not a valid topic
+/// destination") — the subscription and its reply both die on it.
+const REQUEST_REPLY_PREFIX: &str = "rushwind.request-reply.";
 /// The header carrying the reply destination.
 const REPLY_TO_HEADER: &str = "reply_to";
 
@@ -762,6 +765,13 @@ impl Broker for StompBroker {
         message: Message,
     ) -> BoxFuture<'a, Result<Message, BrokerError>> {
         Box::pin(async move {
+            // A subscription alone defers to the next connect, but a
+            // request cannot: its reply destination lives only for this
+            // call, and publishing into the void would strand it. Dial
+            // first, like every other engine's `request`.
+            if !*self.shared.connected.lock().await {
+                self.connect().await?;
+            }
             let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
             let sender = Arc::new(tokio::sync::Mutex::new(Some(tx)));
@@ -941,6 +951,18 @@ mod tests {
             broker.shared.subscriptions.lock().await.is_empty(),
             "unsubscribe tears the deferred registration down"
         );
+    }
+
+    /// The reply destination must not carry a `/`. It rides inside
+    /// `/topic/<name>`, and RabbitMQ's STOMP plugin rejects a slash in
+    /// the name with "is not a valid topic destination" — the reply
+    /// subscription and every reply then die, and the request just sits
+    /// out its budget. Nothing local notices, so pin the shape.
+    #[test]
+    fn the_reply_destination_carries_no_slash() {
+        let reply = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
+        assert!(!reply.contains('/'), "slashed reply destination: {reply}");
+        assert!(reply.starts_with("rushwind."), "unexpected prefix: {reply}");
     }
 }
 

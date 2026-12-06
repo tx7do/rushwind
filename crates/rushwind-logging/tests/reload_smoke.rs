@@ -71,26 +71,34 @@ async fn level_change_applies_without_restart() {
     // new filter is installed writes its own line, so re-testing the
     // same string would never observe the change.
     //
-    // Absence alone is a weak signal — the sink flushes per line, but a
-    // read that lands between the write and the flush (or before the
-    // watcher has run at all) sees the probe missing and would declare
-    // the reload applied early, letting `info-after-reload` slip
-    // through the old filter. Require the absence to hold for two
-    // consecutive probes before believing it.
+    // Absence alone is a weak signal: the sink's writer thread lags its
+    // queue, so a read can see a probe missing simply because it has not
+    // been written yet, and would declare the reload applied early —
+    // letting `info-after-reload` through the old filter.
+    //
+    // The fix is a flush barrier after each probe: a probe is judged
+    // dropped only once the *warn* marker emitted after it is on disk.
+    // Warns pass either filter, so a landed marker proves the writer
+    // reached that point, and everything written before it is durable —
+    // the probe's absence is then real, not lag.
     let mut applied = false;
-    let mut quiet_streak = 0;
     for tick in 0..100 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let probe = format!("probe-{tick}");
+        let marker = format!("marker-{tick}");
         tracing::info!(target: "smoke.reload", "{}", probe);
-        if file_contents(&dir).contains(&probe) {
-            quiet_streak = 0;
-        } else {
-            quiet_streak += 1;
-            if quiet_streak >= 2 {
-                applied = true;
-                break;
-            }
+        tracing::warn!(target: "smoke.reload", "{}", marker);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !file_contents(&dir).contains(&marker) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the marker for {probe} never landed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !file_contents(&dir).contains(&probe) {
+            applied = true;
+            break;
         }
     }
     assert!(
