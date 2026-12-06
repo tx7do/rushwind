@@ -145,7 +145,17 @@ impl AzureSbBroker {
         }
         Ok(Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                // A short idle timeout releases pooled sockets instead of
+                // holding them for reqwest's 90s default. A broker per
+                // test opens a fresh pool, and a full suite run otherwise
+                // burns through the ephemeral port range on TIME_WAIT
+                // (reproduced locally: ~20k sockets in 40 runs), after
+                // which connects start failing with "error sending
+                // request".
+                http: reqwest::Client::builder()
+                    .pool_idle_timeout(std::time::Duration::from_secs(2))
+                    .build()
+                    .unwrap_or_default(),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 subscriptions: Mutex::new(HashMap::new()),
                 options,

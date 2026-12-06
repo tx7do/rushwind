@@ -61,10 +61,10 @@ async fn publish_subscribes_and_delivers() {
     subscriber.unsubscribe().await.expect("unsubscribe");
 }
 
-/// Publishes carry only the payload — headers and metadata have no
-/// Redis pub-sub carrier.
+/// Headers have no Redis pub-sub carrier, so they ride a JSON
+/// envelope; ids have no carrier at all and are dropped.
 #[tokio::test]
-async fn deliveries_carry_payload_only() {
+async fn deliveries_carry_headers_through_the_envelope() {
     let subscriber_broker = broker();
     let publisher = broker();
     subscriber_broker.connect().await.expect("connect");
@@ -84,7 +84,7 @@ async fn deliveries_carry_payload_only() {
         .await
         .expect("subscribe must succeed");
 
-    let mut message = Message::from_payload(b"body".to_vec()).with_header("drop", "me");
+    let mut message = Message::from_payload(b"body".to_vec()).with_header("keep", "me");
     message.id = "dropped-too".to_string();
     publisher
         .publish("probe/redis-payload-only", message)
@@ -95,7 +95,7 @@ async fn deliveries_carry_payload_only() {
         .await
         .expect("delivery arrives")
         .expect("channel open");
-    assert!(delivered.headers.is_empty(), "headers are dropped");
+    assert_eq!(delivered.headers.get("keep"), Some(&"me".to_string()));
     assert!(delivered.id.is_empty(), "ids are not carried");
     assert_eq!(delivered.payload, b"body".to_vec());
     let _ = subscriber.unsubscribe().await;

@@ -47,11 +47,19 @@ impl LocalStorage {
     /// `Path::join` replaces the buffer with it), a drive/UNC prefix
     /// replaces it outright, and a `..` segment walks out — each is
     /// refused before the filesystem sees them.
+    ///
+    /// `\` is treated as a separator on every platform. `list` already
+    /// normalizes it to `/` in the keys it reports; without the same
+    /// rule here, a backslash key stored on Unix (where `Path` keeps it
+    /// as an ordinary character) landed in a file literally named
+    /// `dir\obj` and was unreachable through the `dir/obj` the listing
+    /// reported.
     fn resolve(&self, key: &str) -> Result<PathBuf, StorageError> {
         if key.is_empty() {
             return Err(StorageError::EmptyObjectKey);
         }
-        let relative = Path::new(key);
+        let key = key.replace('\\', "/");
+        let relative = Path::new(&key);
         if relative.components().any(|c| {
             !matches!(
                 c,

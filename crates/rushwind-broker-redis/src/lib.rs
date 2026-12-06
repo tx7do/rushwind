@@ -3,9 +3,12 @@
 //!
 //! # The wire behavior
 //!
-//! Publishes are `PUBLISH
-//! topic payload` — payload-only; headers and metadata have no Redis
-//! carrier. Each subscription owns a dedicated connection in
+//! Publishes are `PUBLISH topic payload`. A headerless message rides
+//! the bare payload; Redis pub-sub has no header carrier, so a message
+//! *with* headers rides a JSON envelope (`{"headers":…,"payload":[bytes]}`)
+//! that the delivery side decodes back into headers. Message ids have
+//! no carrier and are dropped. Each subscription owns a dedicated
+//! connection in
 //! SUBSCRIBE mode (Redis turns a subscribed connection into a
 //! push-only channel), reading `message` events and routing them to
 //! the handler. Exact topics only — subscriptions use no patterns,

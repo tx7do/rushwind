@@ -617,7 +617,9 @@ pub fn request_id() -> String {
     let salt = SALT.get_or_init(|| {
         let mut bytes = [0u8; 8];
         let _ = getrandom::fill(&mut bytes);
-        format!("{:x}", u64::from_le_bytes(bytes))
+        // Zero-padded to a fixed width: a plain `{:x}` drops leading
+        // zeros, so the salt would vary between 1 and 16 characters.
+        format!("{:016x}", u64::from_le_bytes(bytes))
     });
     format!(
         "{}-{salt}-{}",
