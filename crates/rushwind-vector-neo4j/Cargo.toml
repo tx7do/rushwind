@@ -18,6 +18,6 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
-base64 = "0.22"
+base64 = "0.23"
 rushwind-testkit = { workspace = true, features = ["vector"] }
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }
