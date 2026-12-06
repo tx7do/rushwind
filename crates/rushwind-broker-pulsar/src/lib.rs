@@ -341,6 +341,11 @@ impl Broker for PulsarBroker {
                     },
                     ..Default::default()
                 };
+                // The guard must not outlive the send: the responder
+                // answers from its own handler by calling `publish`,
+                // which takes this same producer lock — held across the
+                // reply wait, it deadlocks the call until the budget
+                // runs out.
                 let mut guard = self.inner.producer.lock().await;
                 let Some(producer) = guard.as_mut() else {
                     return Err(BrokerError::NotConnected);
@@ -351,6 +356,8 @@ impl Broker for PulsarBroker {
                     .map_err(pulsar_err)?
                     .await
                     .map_err(pulsar_err)?;
+                drop(guard);
+
                 match consumer.try_next().await {
                     Ok(Some(record)) => Ok(to_event(&record).message().clone()),
                     Ok(None) => Err(BrokerError::Failed(
