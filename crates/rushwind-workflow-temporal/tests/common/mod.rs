@@ -126,16 +126,16 @@ impl TemporalMock {
                     }
                 }
                 match self.workflows.lock().expect("mock store").get(&key) {
-                Some((status, request)) => (
-                    200,
-                    json!({
-                        "workflowExecutionInfo": {
-                            "execution": {"workflowId": id, "runId": "run-1"},
-                            "type": {"name": stored_type(request)},
-                            "status": wire_name(*status)
-                        }
-                    }),
-                ),
+                    Some((status, request)) => (
+                        200,
+                        json!({
+                            "workflowExecutionInfo": {
+                                "execution": {"workflowId": id, "runId": "run-1"},
+                                "type": {"name": stored_type(request)},
+                                "status": wire_name(*status)
+                            }
+                        }),
+                    ),
                     None => (404, json!({"message": "not found"})),
                 }
             }

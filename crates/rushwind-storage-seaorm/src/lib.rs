@@ -579,7 +579,9 @@ impl SeaRepo {
             },
         )?;
         let mut probe = Query::select();
-        probe.from(Alias::new(&self.schema.table)).expr(Expr::cust("1"));
+        probe
+            .from(Alias::new(&self.schema.table))
+            .expr(Expr::cust("1"));
         if let Some(cond) = where_clause {
             probe.cond_where(cond);
         }

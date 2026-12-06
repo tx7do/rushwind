@@ -32,8 +32,13 @@ async fn a_wider_vector_is_refused_as_a_dimension_mismatch() {
         .await
         .expect("admits the first");
     assert!(matches!(
-        guard.upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0]).await,
-        Err(VectorError::DimensionMismatch { expected: 2, got: 3 })
+        guard
+            .upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0])
+            .await,
+        Err(VectorError::DimensionMismatch {
+            expected: 2,
+            got: 3
+        })
     ));
 }
 
@@ -46,7 +51,10 @@ async fn a_narrower_vector_is_refused_too() {
         .expect("admits the first");
     assert!(matches!(
         guard.upsert("docs", "b", "embedding", &[1.0]).await,
-        Err(VectorError::DimensionMismatch { expected: 3, got: 1 })
+        Err(VectorError::DimensionMismatch {
+            expected: 3,
+            got: 1
+        })
     ));
 }
 
@@ -129,7 +137,10 @@ async fn a_query_fixes_the_dimension_as_an_upsert_would() {
     assert_eq!(guard.dimension("docs", "embedding"), Some(3));
     assert!(matches!(
         guard.upsert("docs", "a", "embedding", &[1.0]).await,
-        Err(VectorError::DimensionMismatch { expected: 3, got: 1 })
+        Err(VectorError::DimensionMismatch {
+            expected: 3,
+            got: 1
+        })
     ));
 }
 
@@ -142,7 +153,10 @@ async fn a_query_of_the_wrong_width_is_refused() {
         .expect("admits");
     assert!(matches!(
         guard.search("docs", &query("embedding", vec![1.0])).await,
-        Err(VectorError::DimensionMismatch { expected: 2, got: 1 })
+        Err(VectorError::DimensionMismatch {
+            expected: 2,
+            got: 1
+        })
     ));
 }
 
@@ -154,7 +168,9 @@ async fn a_refused_call_does_not_reach_the_engine() {
         .await
         .expect("admits");
     // Refused locally, so nothing is stored under `b`.
-    let _ = guard.upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0]).await;
+    let _ = guard
+        .upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0])
+        .await;
     let found = guard
         .search("docs", &query("embedding", vec![1.0, 2.0]))
         .await

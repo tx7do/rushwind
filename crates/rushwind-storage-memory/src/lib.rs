@@ -185,7 +185,8 @@ impl MemoryRepo {
 impl MemoryRepo {
     /// The primary key of `row`, read through the schema's key column.
     fn key_of(&self, row: &Record) -> Option<i64> {
-        row.get(self.schema.primary_key.as_str()).and_then(Value::as_i64)
+        row.get(self.schema.primary_key.as_str())
+            .and_then(Value::as_i64)
     }
 
     /// The parent key of `row`, `None` for a root (absent or null).
@@ -228,7 +229,9 @@ impl MemoryRepo {
             // children therefore come out in `(depth, key)` order.
             for parent in frontier {
                 for row in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
-                    let Some(key) = self.key_of(row) else { continue };
+                    let Some(key) = self.key_of(row) else {
+                        continue;
+                    };
                     // A key seen before closes a cycle: the row is
                     // already reported at a shallower depth.
                     if !seen.insert(key) {
@@ -308,11 +311,7 @@ impl RecursiveCte for MemoryRepo {
         parent_column: &'a str,
         id: i64,
     ) -> RepoFuture<'a, Vec<Record>> {
-        Box::pin(ready(self.ancestors_sync(
-            ctx.clone(),
-            parent_column,
-            id,
-        )))
+        Box::pin(ready(self.ancestors_sync(ctx.clone(), parent_column, id)))
     }
 }
 
@@ -457,11 +456,7 @@ impl MemoryRepo {
             .count() as u64)
     }
 
-    fn exists_sync(
-        &self,
-        ctx: QueryCtx,
-        filter: Option<FilterExpr>,
-    ) -> Result<bool, StorageError> {
+    fn exists_sync(&self, ctx: QueryCtx, filter: Option<FilterExpr>) -> Result<bool, StorageError> {
         if let Some(filter) = &filter {
             filter.validate(&self.schema)?;
         }
@@ -645,7 +640,11 @@ impl MemoryRepo {
     /// Upserts every row under one lock. Validation and the tenant
     /// rule run first for the whole batch, so a bad row lands nothing;
     /// the write pass then holds the table once.
-    fn batch_upsert_sync(&self, ctx: QueryCtx, rows: Vec<Record>) -> Result<Vec<Record>, StorageError> {
+    fn batch_upsert_sync(
+        &self,
+        ctx: QueryCtx,
+        rows: Vec<Record>,
+    ) -> Result<Vec<Record>, StorageError> {
         let tenant = self.tenant_rule(&ctx)?;
         let pk = self.schema.primary_key.clone();
         let mut ids = Vec::with_capacity(rows.len());

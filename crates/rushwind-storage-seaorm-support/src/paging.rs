@@ -401,23 +401,22 @@ mod tests {
         assert_eq!(column_kind::<todo::Entity>("nope"), Kind::Text);
     }
 
-#[test]
-fn boolean_literals_accept_their_textual_forms() {
-    use sea_orm::sea_query::{Value as QValue};
-    for text in ["true", "TRUE", "1", "yes", "on"] {
-        assert_eq!(
-            super::value_of(Kind::Bool, text),
-            QValue::Bool(Some(true)),
-            "{text}"
-        );
+    #[test]
+    fn boolean_literals_accept_their_textual_forms() {
+        use sea_orm::sea_query::Value as QValue;
+        for text in ["true", "TRUE", "1", "yes", "on"] {
+            assert_eq!(
+                super::value_of(Kind::Bool, text),
+                QValue::Bool(Some(true)),
+                "{text}"
+            );
+        }
+        for text in ["false", "FALSE", "0", "no", "off", ""] {
+            assert_eq!(
+                super::value_of(Kind::Bool, text),
+                QValue::Bool(Some(false)),
+                "{text:?}"
+            );
+        }
     }
-    for text in ["false", "FALSE", "0", "no", "off", ""] {
-        assert_eq!(
-            super::value_of(Kind::Bool, text),
-            QValue::Bool(Some(false)),
-            "{text:?}"
-        );
-    }
-}
-
 }

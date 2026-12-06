@@ -300,16 +300,15 @@ impl KafkaBroker {
         .map_err(kafka_err)?;
         let controller = metadata.controller_id;
         if let Some(conn) = metadata.broker_connections.remove(&controller) {
-            let response = create_topics(
-                conn,
-                CORRELATION_ID,
-                CLIENT_ID,
-                HashMap::from([(topic, 1)]),
-            )
-            .await
-            .map_err(kafka_err)?;
+            let response =
+                create_topics(conn, CORRELATION_ID, CLIENT_ID, HashMap::from([(topic, 1)]))
+                    .await
+                    .map_err(kafka_err)?;
             for created in &response.topics {
-                if !matches!(created.error_code, KafkaCode::None | KafkaCode::TopicAlreadyExists) {
+                if !matches!(
+                    created.error_code,
+                    KafkaCode::None | KafkaCode::TopicAlreadyExists
+                ) {
                     return Err(BrokerError::Failed(format!(
                         "kafka create reply topic: {:?}",
                         created.error_code

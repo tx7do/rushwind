@@ -363,11 +363,17 @@ async fn a_backslash_key_round_trips_through_list() {
     let scratch = Scratch::new("backslash");
     let store = LocalStorage::new(scratch.path().to_path_buf());
 
-    store.put("dir\\obj", b"payload".as_slice(), None).await.expect("put");
+    store
+        .put("dir\\obj", b"payload".as_slice(), None)
+        .await
+        .expect("put");
     let listed = store.list("", "", 10).await.expect("list");
     let keys: Vec<&str> = listed.iter().map(|o| o.key.as_str()).collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
-    let read = store.get(&listed[0].key).await.expect("the listed key reads back");
+    let read = store
+        .get(&listed[0].key)
+        .await
+        .expect("the listed key reads back");
     assert_eq!(read, b"payload");
 }
 
@@ -396,7 +402,10 @@ async fn a_listing_hides_the_multipart_staging_area() {
 async fn health_check_writes_through_the_root() {
     let scratch = Scratch::new("health-probe");
     let store = LocalStorage::new(scratch.path().to_path_buf());
-    store.health_check().await.expect("a writable root is healthy");
+    store
+        .health_check()
+        .await
+        .expect("a writable root is healthy");
 
     // The probe leaves nothing behind.
     let listed = store.list("", "", 10).await.expect("list");

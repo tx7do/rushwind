@@ -264,73 +264,72 @@ impl WeaviateVectorIndex {
         vector: &[f32],
         payload: Option<&Payload>,
     ) -> Result<(), VectorError> {
-            if vector.is_empty() {
-                return Err(VectorError::InvalidQuery("vector is empty".to_string()));
-            }
-            if id.is_empty() {
-                return Err(VectorError::InvalidQuery("id is empty".to_string()));
-            }
+        if vector.is_empty() {
+            return Err(VectorError::InvalidQuery("vector is empty".to_string()));
+        }
+        if id.is_empty() {
+            return Err(VectorError::InvalidQuery("id is empty".to_string()));
+        }
 
-            for metric in [
-                DistanceMetric::Cosine,
-                DistanceMetric::Euclidean,
-                DistanceMetric::Dot,
-            ] {
-                let class = class_name(collection, field, metric);
-                let known = self
-                    .dimensions
-                    .lock()
-                    .expect("dimension registry poisoned")
-                    .get(&class)
-                    .copied();
-                match known {
-                    Some(size) if size != vector.len() => {
-                        return Err(VectorError::DimensionMismatch {
-                            expected: size,
-                            got: vector.len(),
-                        });
-                    }
-                    // Known: straight batch (Weaviate's batch upserts by
-                    // object id — the same uuid replaces).
-                    Some(_) => {
-                        let body = json!({"objects": [{
-                            "class": class,
-                            "id": uuid_from_id(id),
-                            "properties": properties_json(id, payload),
-                            "vector": vector,
-                        }]});
-                        self.send(
-                            reqwest::Method::POST,
-                            "/v1/batch/objects",
-                            Some(body),
-                            &format!("batch {class}"),
-                        )
-                        .await?;
-                    }
-                    // Unknown: seed the class and record the dimension
-                    // from this, the first vector.
-                    None => {
-                        self.create_class(&class, metric, vector.len()).await?;
-                        let body = json!({"objects": [{
-                            "class": class,
-                            "id": uuid_from_id(id),
-                            "properties": properties_json(id, payload),
-                            "vector": vector,
-                        }]});
-                        self.send(
-                            reqwest::Method::POST,
-                            "/v1/batch/objects",
-                            Some(body),
-                            &format!("batch {class}"),
-                        )
-                        .await?;
-                    }
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Euclidean,
+            DistanceMetric::Dot,
+        ] {
+            let class = class_name(collection, field, metric);
+            let known = self
+                .dimensions
+                .lock()
+                .expect("dimension registry poisoned")
+                .get(&class)
+                .copied();
+            match known {
+                Some(size) if size != vector.len() => {
+                    return Err(VectorError::DimensionMismatch {
+                        expected: size,
+                        got: vector.len(),
+                    });
+                }
+                // Known: straight batch (Weaviate's batch upserts by
+                // object id — the same uuid replaces).
+                Some(_) => {
+                    let body = json!({"objects": [{
+                        "class": class,
+                        "id": uuid_from_id(id),
+                        "properties": properties_json(id, payload),
+                        "vector": vector,
+                    }]});
+                    self.send(
+                        reqwest::Method::POST,
+                        "/v1/batch/objects",
+                        Some(body),
+                        &format!("batch {class}"),
+                    )
+                    .await?;
+                }
+                // Unknown: seed the class and record the dimension
+                // from this, the first vector.
+                None => {
+                    self.create_class(&class, metric, vector.len()).await?;
+                    let body = json!({"objects": [{
+                        "class": class,
+                        "id": uuid_from_id(id),
+                        "properties": properties_json(id, payload),
+                        "vector": vector,
+                    }]});
+                    self.send(
+                        reqwest::Method::POST,
+                        "/v1/batch/objects",
+                        Some(body),
+                        &format!("batch {class}"),
+                    )
+                    .await?;
                 }
             }
-            Ok(())
+        }
+        Ok(())
     }
 }
-
 
 impl VectorIndex for WeaviateVectorIndex {
     fn upsert<'a>(
@@ -547,10 +546,7 @@ fn filter_where(filter: &PayloadFilter) -> Result<String, VectorError> {
                     ))
                 }
                 1 => arms.pop().expect("one arm"),
-                _ => format!(
-                    r#"{{ operator: And, operands: [{}] }}"#,
-                    arms.join(", ")
-                ),
+                _ => format!(r#"{{ operator: And, operands: [{}] }}"#, arms.join(", ")),
             }
         }
         PayloadFilter::Exists { key } => {
@@ -680,7 +676,10 @@ mod filter_tests {
     fn membership_and_negation_render() {
         let any = filter_where(&PayloadFilter::In {
             key: "k".into(),
-            values: vec![PayloadValue::Text("a".into()), PayloadValue::Text("b".into())],
+            values: vec![
+                PayloadValue::Text("a".into()),
+                PayloadValue::Text("b".into()),
+            ],
         })
         .expect("renders");
         assert!(any.contains("ContainsAny") && any.contains("\"a\", \"b\""));

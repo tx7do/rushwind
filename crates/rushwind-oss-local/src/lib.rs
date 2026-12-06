@@ -341,12 +341,13 @@ impl ObjectStorage for LocalStorage {
                         "storage multipart: part {part_number} carries an unrecognizable token"
                     ))
                 })?;
-                let mut part = tokio::fs::File::open(&part_path)
-                    .await
-                    .map_err(|e| match e.kind() {
-                        std::io::ErrorKind::NotFound => StorageError::NotFound,
-                        _ => StorageError::Failed(format!("storage multipart read: {e}")),
-                    })?;
+                let mut part =
+                    tokio::fs::File::open(&part_path)
+                        .await
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::NotFound => StorageError::NotFound,
+                            _ => StorageError::Failed(format!("storage multipart read: {e}")),
+                        })?;
                 // The token is the part's length at staging time; the
                 // check happens before the bytes are copied.
                 let actual = part

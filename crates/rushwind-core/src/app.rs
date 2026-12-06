@@ -594,9 +594,7 @@ mod tests {
         let app = App::builder()
             .stop_timeout(budget())
             .server(mock("a", Behavior::Cooperative, &log))
-            .after_stop(|_| async {
-                panic!("hook panic")
-            })
+            .after_stop(|_| async { panic!("hook panic") })
             .build();
 
         app.run(triggered()).await.expect("clean outcome");

@@ -43,9 +43,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rushwind_vector::{
-    BoxFuture, Payload, SearchResult, VectorError, VectorIndex, VectorQuery,
-};
+use rushwind_vector::{BoxFuture, Payload, SearchResult, VectorError, VectorIndex, VectorQuery};
 
 /// The dimension a `(collection, field)` pair already fixed.
 type Dimensions = Mutex<HashMap<(String, String), usize>>;
@@ -83,9 +81,7 @@ impl Guard {
     /// Checks `vector` and records its length as the pair's dimension.
     fn admit(&self, collection: &str, field: &str, vector: &[f32]) -> Result<(), VectorError> {
         if vector.is_empty() {
-            return Err(VectorError::InvalidQuery(
-                "the vector is empty".to_string(),
-            ));
+            return Err(VectorError::InvalidQuery("the vector is empty".to_string()));
         }
         if let Some(index) = vector.iter().position(|value| !value.is_finite()) {
             return Err(VectorError::InvalidQuery(format!(

@@ -232,8 +232,14 @@ mod tests {
                 let stmt = Query::select()
                     .column(sea_orm::sea_query::Alias::new("name"))
                     .from(sea_orm::sea_query::Alias::new("sqlite_master"))
-                    .and_where(sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("type")).eq(sea_orm::sea_query::Expr::val("table")))
-                    .and_where(sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("name")).eq(sea_orm::sea_query::Expr::val(name)))
+                    .and_where(
+                        sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("type"))
+                            .eq(sea_orm::sea_query::Expr::val("table")),
+                    )
+                    .and_where(
+                        sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("name"))
+                            .eq(sea_orm::sea_query::Expr::val(name)),
+                    )
                     .to_owned();
                 (*conn).query_one(&stmt).await.expect("query").is_some()
             }

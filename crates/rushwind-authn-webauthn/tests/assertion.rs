@@ -154,11 +154,19 @@ fn the_wrong_ceremony_type_is_refused() {
 #[test]
 fn an_unlisted_origin_is_refused() {
     let key = SigningKey::from_bytes(&[7u8; 32].into()).expect("key");
-    let public = key.verifying_key().to_public_key_der().expect("der").as_bytes().to_vec();
+    let public = key
+        .verifying_key()
+        .to_public_key_der()
+        .expect("der")
+        .as_bytes()
+        .to_vec();
     // No origin configured at all: nothing is allowed.
-    let engine = WebauthnAuthenticator::new(
-        WebauthnOptions::new(RP_ID, CHALLENGE).with_credential(CREDENTIAL_ID, b64(&public), "alice"),
-    );
+    let engine =
+        WebauthnAuthenticator::new(WebauthnOptions::new(RP_ID, CHALLENGE).with_credential(
+            CREDENTIAL_ID,
+            b64(&public),
+            "alice",
+        ));
     let envelope = assertion(
         &key,
         &client_data("webauthn.get", CHALLENGE, ORIGIN),
@@ -213,7 +221,12 @@ fn user_verification_is_only_required_when_asked() {
         .expect("presence alone is enough by default");
 
     let key = SigningKey::from_bytes(&[7u8; 32].into()).expect("key");
-    let public = key.verifying_key().to_public_key_der().expect("der").as_bytes().to_vec();
+    let public = key
+        .verifying_key()
+        .to_public_key_der()
+        .expect("der")
+        .as_bytes()
+        .to_vec();
     let strict = WebauthnAuthenticator::new(
         WebauthnOptions::new(RP_ID, CHALLENGE)
             .with_origin(ORIGIN)
@@ -269,7 +282,10 @@ fn a_replayed_counter_is_refused() {
         &client_data("webauthn.get", CHALLENGE, ORIGIN),
         &auth_data(RP_ID, 0x01, 6),
     );
-    fixture.engine.authenticate_token(&later).expect("a later counter passes");
+    fixture
+        .engine
+        .authenticate_token(&later)
+        .expect("a later counter passes");
 }
 
 #[test]
@@ -323,7 +339,9 @@ fn a_short_authenticator_data_is_refused() {
 fn minting_is_reported_as_absent() {
     let fixture = fixture();
     assert!(matches!(
-        fixture.engine.create_identity(&rushwind_authn::AuthClaims::new()),
+        fixture
+            .engine
+            .create_identity(&rushwind_authn::AuthClaims::new()),
         Err(AuthnError::MissingKeyFunc)
     ));
 }
@@ -336,6 +354,9 @@ fn the_engine_uses_the_bearer_scheme() {
         "authorization".to_string(),
         format!("Bearer {}", valid_assertion(&fixture)),
     )];
-    let claims = fixture.engine.authenticate(&headers).expect("authenticates");
+    let claims = fixture
+        .engine
+        .authenticate(&headers)
+        .expect("authenticates");
     assert_eq!(claims.get_subject().expect("subject"), "alice");
 }

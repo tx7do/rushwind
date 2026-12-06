@@ -34,17 +34,20 @@ fn row(id: i64, parent: Option<i64>) -> Record {
     let mut record = Record::new();
     record.insert("id", Value::Int(id));
     record.insert("name", Value::Text(format!("n{id}")));
-    record.insert(
-        "parent_id",
-        parent.map(Value::Int).unwrap_or(Value::Null),
-    );
+    record.insert("parent_id", parent.map(Value::Int).unwrap_or(Value::Null));
     record
 }
 
 /// Plants a fixed tree: 1 → {2, 3}, 2 → {4}, 4 → {5}.
 async fn planted() -> Arc<dyn Repository> {
     let repo = repo();
-    for (id, parent) in [(1, None), (2, Some(1)), (3, Some(1)), (4, Some(2)), (5, Some(4))] {
+    for (id, parent) in [
+        (1, None),
+        (2, Some(1)),
+        (3, Some(1)),
+        (4, Some(2)),
+        (5, Some(4)),
+    ] {
         repo.upsert(ctx(), row(id, parent)).await.expect("upsert");
     }
     repo

@@ -242,7 +242,9 @@ async fn a_sub_millisecond_backoff_still_waits() {
             max: Duration::from_micros(900),
         });
     let started = std::time::Instant::now();
-    let result: Result<(), RetryError<&str>> = retrier.execute(|_: &&str| true, || async { Err("again") }).await;
+    let result: Result<(), RetryError<&str>> = retrier
+        .execute(|_: &&str| true, || async { Err("again") })
+        .await;
     assert!(result.is_err());
     // 300µs then 600µs, both under the cap.
     assert!(

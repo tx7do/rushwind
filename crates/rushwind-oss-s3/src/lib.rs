@@ -555,8 +555,14 @@ mod tests {
     #[test]
     fn a_sub_second_expiry_rounds_up_to_one() {
         // `X-Amz-Expires=0` is rejected by the service.
-        assert_eq!(clamp_expiry(Duration::from_millis(1)), Duration::from_secs(1));
-        assert_eq!(clamp_expiry(Duration::from_millis(999)), Duration::from_secs(1));
+        assert_eq!(
+            clamp_expiry(Duration::from_millis(1)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            clamp_expiry(Duration::from_millis(999)),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]
@@ -570,6 +576,9 @@ mod tests {
 
     #[test]
     fn an_in_range_expiry_passes_through() {
-        assert_eq!(clamp_expiry(Duration::from_secs(60)), Duration::from_secs(60));
+        assert_eq!(
+            clamp_expiry(Duration::from_secs(60)),
+            Duration::from_secs(60)
+        );
     }
 }

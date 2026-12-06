@@ -1,7 +1,7 @@
 //! Field-level projection.
 
-use std::collections::BTreeSet;
 use crate::{Schema, StorageError};
+use std::collections::BTreeSet;
 
 /// The set of fields a caller wants back — a field mask.
 ///
@@ -91,7 +91,9 @@ mod tests {
 
     #[test]
     fn an_unknown_path_is_rejected() {
-        let error = FieldMask::of(["nope"]).validate(&schema()).expect_err("rejected");
+        let error = FieldMask::of(["nope"])
+            .validate(&schema())
+            .expect_err("rejected");
         assert!(format!("{error}").contains("nope"), "{error}");
     }
 }

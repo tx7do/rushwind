@@ -973,7 +973,14 @@ mod header_escaping {
 
     #[test]
     fn escaping_round_trips() {
-        for original in ["plain", "queue:a:b", "a\\b", "line\nbreak", "cr\rcr", "mixed:a\\b\nc"] {
+        for original in [
+            "plain",
+            "queue:a:b",
+            "a\\b",
+            "line\nbreak",
+            "cr\rcr",
+            "mixed:a\\b\nc",
+        ] {
             assert_eq!(unescape_header(&escape_header(original)), original);
         }
     }

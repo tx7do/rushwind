@@ -219,7 +219,9 @@ fn filter_cypher(filter: &PayloadFilter) -> Result<String, VectorError> {
 /// Renders a value as a Cypher literal.
 fn cypher_value(value: &PayloadValue) -> String {
     match value {
-        PayloadValue::Text(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        PayloadValue::Text(text) => {
+            format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+        }
         PayloadValue::Number(number) => number.to_string(),
         PayloadValue::Bool(flag) => flag.to_string(),
     }
@@ -428,48 +430,48 @@ impl Neo4jVectorIndex {
         vector: &[f32],
         payload: Option<&Payload>,
     ) -> Result<(), VectorError> {
-            if vector.is_empty() {
-                return Err(VectorError::InvalidQuery("vector is empty".to_string()));
-            }
-            if id.is_empty() {
-                return Err(VectorError::InvalidQuery("id is empty".to_string()));
-            }
-            let db = self.options.database.clone();
-            for metric in [
-                DistanceMetric::Cosine,
-                DistanceMetric::Euclidean,
-                DistanceMetric::Dot,
-            ] {
-                let node_label = label(collection, field, metric);
-                let index_name = format!("{node_label}_index");
-                // The index exists-check rides the SHOW INDEXES
-                // statement; births are once-per-lifetime statements.
-                let known = self
+        if vector.is_empty() {
+            return Err(VectorError::InvalidQuery("vector is empty".to_string()));
+        }
+        if id.is_empty() {
+            return Err(VectorError::InvalidQuery("id is empty".to_string()));
+        }
+        let db = self.options.database.clone();
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Euclidean,
+            DistanceMetric::Dot,
+        ] {
+            let node_label = label(collection, field, metric);
+            let index_name = format!("{node_label}_index");
+            // The index exists-check rides the SHOW INDEXES
+            // statement; births are once-per-lifetime statements.
+            let known = self
                     .run(
                         "SHOW INDEXES YIELD name, type WHERE name = $name AND type = 'VECTOR' RETURN count(*) AS c",
                         json!({"name": index_name}),
                         &format!("index check {index_name}"),
                     )
                     .await;
-                let exists = known
-                    .ok()
-                    .and_then(|rows| rows.first().cloned())
-                    .and_then(|row| {
-                        row.get(0).map(|cell| {
-                            // The RETURN count(*) row is `[count]` — the
-                            // cell is the array, the count its head.
-                            cell.as_array()
-                                .and_then(|values| values.first().cloned())
-                                .unwrap_or_else(|| cell.clone())
-                        })
+            let exists = known
+                .ok()
+                .and_then(|rows| rows.first().cloned())
+                .and_then(|row| {
+                    row.get(0).map(|cell| {
+                        // The RETURN count(*) row is `[count]` — the
+                        // cell is the array, the count its head.
+                        cell.as_array()
+                            .and_then(|values| values.first().cloned())
+                            .unwrap_or_else(|| cell.clone())
                     })
-                    .and_then(|value| value.as_i64())
-                    .unwrap_or(0)
-                    > 0;
-                let _ = db;
-                if !exists {
-                    let similarity = neo4j_similarity(metric);
-                    self.run(
+                })
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0)
+                > 0;
+            let _ = db;
+            if !exists {
+                let similarity = neo4j_similarity(metric);
+                self.run(
                         &format!(
                             "CALL db.index.vector.createNodeIndex($name, '{node_label}', 'embedding', $dimension, {{similarityFunction: '{similarity}'}})"
                         ),
@@ -481,24 +483,24 @@ impl Neo4jVectorIndex {
                         &format!("index create {index_name}"),
                     )
                     .await?;
-                }
-                self.run(
-                    &format!(
-                        "MERGE (n:{node_label} {{contractId: $id}}) SET n.embedding = $vector{}",
-                        payload_sets(payload)
-                    ),
-                    payload_params(id, vector, payload),
-                    &format!("merge {node_label}"),
-                )
-                .await?;
-                self.labels
-                    .lock()
-                    .expect("label registry poisoned")
-                    .entry(collection.to_string())
-                    .or_default()
-                    .insert(node_label);
             }
-            Ok(())
+            self.run(
+                &format!(
+                    "MERGE (n:{node_label} {{contractId: $id}}) SET n.embedding = $vector{}",
+                    payload_sets(payload)
+                ),
+                payload_params(id, vector, payload),
+                &format!("merge {node_label}"),
+            )
+            .await?;
+            self.labels
+                .lock()
+                .expect("label registry poisoned")
+                .entry(collection.to_string())
+                .or_default()
+                .insert(node_label);
+        }
+        Ok(())
     }
 }
 impl VectorIndex for Neo4jVectorIndex {
@@ -668,7 +670,10 @@ mod filter_tests {
     fn membership_and_ranges_use_their_operators() {
         let any = filter_cypher(&PayloadFilter::In {
             key: "k".into(),
-            values: vec![PayloadValue::Text("a".into()), PayloadValue::Text("b".into())],
+            values: vec![
+                PayloadValue::Text("a".into()),
+                PayloadValue::Text("b".into()),
+            ],
         })
         .expect("renders");
         assert_eq!(any, "node.k IN ['a', 'b']");
@@ -700,11 +705,9 @@ mod filter_tests {
 
     #[test]
     fn the_merge_stores_the_payload() {
-        let payload: Payload = [
-            ("tenant".to_string(), PayloadValue::Text("a".into())),
-        ]
-        .into_iter()
-        .collect();
+        let payload: Payload = [("tenant".to_string(), PayloadValue::Text("a".into()))]
+            .into_iter()
+            .collect();
         assert_eq!(payload_sets(Some(&payload)), ", n.tenant = $p_tenant");
         let params = payload_params("x", &[1.0], Some(&payload));
         assert_eq!(params["p_tenant"], json!("a"));
@@ -719,7 +722,10 @@ mod filter_tests {
     #[test]
     fn degenerate_leaves_refuse() {
         assert!(matches!(
-            filter_cypher(&PayloadFilter::In { key: "k".into(), values: Vec::new() }),
+            filter_cypher(&PayloadFilter::In {
+                key: "k".into(),
+                values: Vec::new()
+            }),
             Err(VectorError::InvalidQuery(_))
         ));
     }

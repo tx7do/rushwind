@@ -691,8 +691,13 @@ async fn the_depth_parameter_rejects_bad_values_and_accepts_zero() {
         plant(&app, id, parent).await;
     }
     for bad in ["-1", "abc", "1.5", ""] {
-        let (status, _) =
-            send_json(&app, "GET", &format!("/1/descendants?maxDepth={bad}"), json!(null)).await;
+        let (status, _) = send_json(
+            &app,
+            "GET",
+            &format!("/1/descendants?maxDepth={bad}"),
+            json!(null),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "maxDepth={bad}");
     }
     let (status, body) = send_json(&app, "GET", "/1/descendants?maxDepth=0", json!(null)).await;
@@ -840,7 +845,9 @@ async fn batch_routes_are_all_or_nothing() {
 async fn batch_body_shape_is_enforced() {
     let app = app();
     assert_eq!(
-        send_json(&app, "POST", "/batch", json!({ "name": "a" })).await.0,
+        send_json(&app, "POST", "/batch", json!({ "name": "a" }))
+            .await
+            .0,
         StatusCode::BAD_REQUEST,
         "an object is not an array"
     );

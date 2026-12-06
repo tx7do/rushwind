@@ -344,10 +344,10 @@ mod tests {
     /// trace-context one first.
     #[test]
     fn the_carrier_round_trips_a_trace_context() {
+        use opentelemetry::trace::TracerProvider as _;
         use opentelemetry::trace::{
             SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
         };
-        use opentelemetry::trace::TracerProvider as _;
 
         global::set_text_map_propagator(
             opentelemetry_sdk::propagation::TraceContextPropagator::new(),
@@ -365,7 +365,10 @@ mod tests {
 
         let mut carrier = MapCarrier::default();
         inject(&context, &mut carrier);
-        assert!(carrier.get("traceparent").is_some(), "inject writes traceparent");
+        assert!(
+            carrier.get("traceparent").is_some(),
+            "inject writes traceparent"
+        );
 
         let extracted = extract(&carrier);
         assert_eq!(

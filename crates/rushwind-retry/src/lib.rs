@@ -217,13 +217,16 @@ impl Retrier {
         F: FnMut() -> Fut,
         Fut: Future<Output = std::result::Result<T, E>>,
     {
-        self.execute_with_hint(|error| {
-            if is_retryable(error) {
-                RetryHint::Retry
-            } else {
-                RetryHint::GiveUp
-            }
-        }, f)
+        self.execute_with_hint(
+            |error| {
+                if is_retryable(error) {
+                    RetryHint::Retry
+                } else {
+                    RetryHint::GiveUp
+                }
+            },
+            f,
+        )
         .await
     }
 

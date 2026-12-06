@@ -491,7 +491,10 @@ macro_rules! rushwind_storage_conformance_suite {
             #[tokio::test]
             async fn an_empty_batch_upsert_lands_nothing() {
                 let repo = $factory().await;
-                let stored = repo.batch_upsert(ctx(), Vec::new()).await.expect("succeeds");
+                let stored = repo
+                    .batch_upsert(ctx(), Vec::new())
+                    .await
+                    .expect("succeeds");
                 assert!(stored.is_empty());
                 assert_eq!(repo.count(ctx(), None).await.expect("count succeeds"), 0);
             }

@@ -264,7 +264,10 @@ async fn a_sandboxed_engine_loses_the_globals_it_did_not_keep() {
 #[tokio::test]
 async fn an_empty_open_lib_list_keeps_every_global() {
     let engine = factory().expect("engine");
-    let sandbox = engine.clone().as_sandbox_configurator().expect("sandbox face");
+    let sandbox = engine
+        .clone()
+        .as_sandbox_configurator()
+        .expect("sandbox face");
     sandbox.set_open_libs(&["JSON"]);
     sandbox.set_open_libs(&[]);
     engine.init().await.expect("init");

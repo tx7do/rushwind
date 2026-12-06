@@ -34,9 +34,7 @@ use rushwind_cache::{BoxFuture, Cache, CacheError, Item};
 /// expired", so a sub-millisecond TTL rounds *up* to 1ms rather than
 /// truncating to zero and landing a write that vanishes immediately.
 fn px(ttl: Duration) -> u64 {
-    u64::try_from(ttl.as_millis())
-        .unwrap_or(u64::MAX)
-        .max(1)
+    u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
 }
 
 struct Inner {
@@ -105,8 +103,9 @@ impl Cache for RedisCache {
         Box::pin(async move {
             let mut connection = self.inner.connection.clone();
             let options = match ttl {
-                Some(ttl) => redis::SetOptions::default()
-                    .with_expiration(redis::SetExpiry::PX(px(ttl))),
+                Some(ttl) => {
+                    redis::SetOptions::default().with_expiration(redis::SetExpiry::PX(px(ttl)))
+                }
                 None => redis::SetOptions::default(),
             };
             let _: () =
@@ -128,9 +127,7 @@ impl Cache for RedisCache {
                 let options =
                     redis::SetOptions::default().conditional_set(redis::ExistenceCheck::NX);
                 match ttl {
-                    Some(ttl) => {
-                        options.with_expiration(redis::SetExpiry::PX(px(ttl)))
-                    }
+                    Some(ttl) => options.with_expiration(redis::SetExpiry::PX(px(ttl))),
                     None => options,
                 }
             };
@@ -198,8 +195,9 @@ impl Cache for RedisCache {
             let mut pipe = redis::pipe();
             for item in items {
                 let options = match item.ttl {
-                    Some(ttl) => redis::SetOptions::default()
-                        .with_expiration(redis::SetExpiry::PX(px(ttl))),
+                    Some(ttl) => {
+                        redis::SetOptions::default().with_expiration(redis::SetExpiry::PX(px(ttl)))
+                    }
                     None => redis::SetOptions::default(),
                 };
                 pipe.set_options(self.key(&item.key), item.value.as_slice(), options);

@@ -328,12 +328,10 @@ impl Broker for RedisBroker {
             let reply_topic = format!("{REQUEST_REPLY_PREFIX}{}", next_request_id());
             // Subscribe before publishing, or a fast responder could
             // answer into the void.
-            let mut pubsub = self
-                .inner
-                .client
-                .get_async_pubsub()
-                .await
-                .map_err(|e| BrokerError::Failed(format!("redis request {reply_topic}: {e}")))?;
+            let mut pubsub =
+                self.inner.client.get_async_pubsub().await.map_err(|e| {
+                    BrokerError::Failed(format!("redis request {reply_topic}: {e}"))
+                })?;
             pubsub
                 .subscribe(&reply_topic)
                 .await
@@ -346,14 +344,11 @@ impl Broker for RedisBroker {
             self.publish(topic, request).await?;
 
             let mut stream = pubsub.into_on_message();
-            let reply = stream
-                .next()
-                .await
-                .ok_or_else(|| {
-                    BrokerError::Failed(format!(
-                        "redis request {reply_topic}: the reply connection ended"
-                    ))
-                })?;
+            let reply = stream.next().await.ok_or_else(|| {
+                BrokerError::Failed(format!(
+                    "redis request {reply_topic}: the reply connection ended"
+                ))
+            })?;
             Ok(decode_body(reply.get_payload_bytes()))
         })
     }
@@ -413,8 +408,10 @@ impl Broker for RedisBroker {
                                 None => return,
                             },
                         };
-                        let event =
-                            Event::new(topic_for_task.clone(), decode_body(message.get_payload_bytes()));
+                        let event = Event::new(
+                            topic_for_task.clone(),
+                            decode_body(message.get_payload_bytes()),
+                        );
                         // Fire-and-forget dispatch: a handler error or
                         // panic cannot kill the reader loop — each
                         // delivery lives in its own task.

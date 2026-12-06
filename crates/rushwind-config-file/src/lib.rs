@@ -114,7 +114,6 @@ impl Source for FileSource {
         })
     }
 
-
     /// Signal-mode watch: the value-mode loop's ticks with the values
     /// dropped — the caller re-reads via [`Source::load`].
     fn watch<'a>(

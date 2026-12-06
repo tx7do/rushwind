@@ -194,7 +194,10 @@ impl ClickHouseRepo {
                     // ClickHouse renders booleans as `0`/`1` in
                     // JSONEachRow; accept the textual forms too rather
                     // than reading every non-`0` as true.
-                    ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
+                    ColumnKind::Bool => Value::Bool(
+                        rushwind_storage::parse_bool(text)
+                            .ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?,
+                    ),
                     // JSON columns store their canonical text — parse
                     // it back into the contract's kinds.
                     ColumnKind::Json => json_text_to_value(text),
@@ -1012,7 +1015,10 @@ mod tree_tests {
         // The anchor is a bare id match — no scope predicate on it.
         assert!(sql.contains("WHERE `id` = 7 UNION ALL"), "{sql}");
         // The spin guard rides the recursion; scope rides every step.
-        assert!(sql.contains("WHERE r.`depth` < 11 AND (`owner_id` = 1)"), "{sql}");
+        assert!(
+            sql.contains("WHERE r.`depth` < 11 AND (`owner_id` = 1)"),
+            "{sql}"
+        );
         assert!(sql.contains("ORDER BY r.`depth` ASC, t.`id` ASC"), "{sql}");
         assert!(sql.contains("WHERE t.`id` != 7"), "root excluded: {sql}");
         assert!(sql.contains("AS `rushwind_depth`"), "{sql}");
@@ -1032,7 +1038,10 @@ mod tree_tests {
             sql.contains("WHERE `id` = 7 AND `parent_id` IS NOT NULL AND (`owner_id` = 1)"),
             "{sql}"
         );
-        assert!(sql.contains("t.`parent_id` IS NOT NULL AND r.`depth` < 11"), "{sql}");
+        assert!(
+            sql.contains("t.`parent_id` IS NOT NULL AND r.`depth` < 11"),
+            "{sql}"
+        );
         assert!(sql.contains("ORDER BY r.`depth` DESC"), "root first: {sql}");
     }
 }

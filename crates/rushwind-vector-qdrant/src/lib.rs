@@ -382,115 +382,115 @@ impl QdrantVectorIndex {
         vector: &[f32],
         payload: Option<&Payload>,
     ) -> Result<(), VectorError> {
-            if vector.is_empty() {
-                return Err(VectorError::InvalidQuery("vector is empty".to_string()));
-            }
-            let point_id = Self::point_id(id);
-            let info = self.collection_info(collection).await?;
-            // The named vectors this upsert writes: all three metric
-            // suffixes for an engine-born collection, the bare field
-            // for a pre-existing single-metric one.
-            let (named_vectors, write_names): (
-                serde_json::Map<String, serde_json::Value>,
-                Vec<String>,
-            ) = match info {
-                None => {
-                    let mut named = serde_json::Map::new();
-                    for metric in [
-                        DistanceMetric::Cosine,
-                        DistanceMetric::Euclidean,
-                        DistanceMetric::Dot,
-                    ] {
-                        named.insert(
-                            format!("{field}__{}", metric_suffix(metric)),
-                            json!({
-                                "size": vector.len(),
-                                "distance": distance_name(metric),
-                            }),
-                        );
-                    }
-                    let writes = named.keys().cloned().collect();
-                    (named, writes)
+        if vector.is_empty() {
+            return Err(VectorError::InvalidQuery("vector is empty".to_string()));
+        }
+        let point_id = Self::point_id(id);
+        let info = self.collection_info(collection).await?;
+        // The named vectors this upsert writes: all three metric
+        // suffixes for an engine-born collection, the bare field
+        // for a pre-existing single-metric one.
+        let (named_vectors, write_names): (
+            serde_json::Map<String, serde_json::Value>,
+            Vec<String>,
+        ) = match info {
+            None => {
+                let mut named = serde_json::Map::new();
+                for metric in [
+                    DistanceMetric::Cosine,
+                    DistanceMetric::Euclidean,
+                    DistanceMetric::Dot,
+                ] {
+                    named.insert(
+                        format!("{field}__{}", metric_suffix(metric)),
+                        json!({
+                            "size": vector.len(),
+                            "distance": distance_name(metric),
+                        }),
+                    );
                 }
-                Some(info) => {
-                    let Some(config) = Self::vectors_config(&info) else {
-                        return Err(VectorError::Failed(format!(
+                let writes = named.keys().cloned().collect();
+                (named, writes)
+            }
+            Some(info) => {
+                let Some(config) = Self::vectors_config(&info) else {
+                    return Err(VectorError::Failed(format!(
                             "qdrant collection {collection:?} carries an unnamed vector; the contract addresses named fields"
                         )));
-                    };
-                    let suffixes: Vec<Option<(usize, DistanceMetric)>> = [
+                };
+                let suffixes: Vec<Option<(usize, DistanceMetric)>> = [
+                    DistanceMetric::Cosine,
+                    DistanceMetric::Euclidean,
+                    DistanceMetric::Dot,
+                ]
+                .map(|metric| {
+                    Self::named_config(&config, &format!("{field}__{}", metric_suffix(metric)))
+                })
+                .into();
+                if suffixes.iter().any(|s| s.is_some()) {
+                    // Engine-born field: every suffix must be
+                    // present and dimension-agreed.
+                    if suffixes.iter().any(|s| s.is_none()) {
+                        return Err(VectorError::Failed(format!(
+                                "qdrant collection {collection:?} carries a partial {field:?} suffix set"
+                            )));
+                    }
+                    let size = suffixes[0].expect("checked above").0;
+                    if size != vector.len() {
+                        return Err(VectorError::DimensionMismatch {
+                            expected: size,
+                            got: vector.len(),
+                        });
+                    }
+                    let writes = [
                         DistanceMetric::Cosine,
                         DistanceMetric::Euclidean,
                         DistanceMetric::Dot,
                     ]
-                    .map(|metric| {
-                        Self::named_config(&config, &format!("{field}__{}", metric_suffix(metric)))
-                    })
+                    .map(|metric| format!("{field}__{}", metric_suffix(metric)))
                     .into();
-                    if suffixes.iter().any(|s| s.is_some()) {
-                        // Engine-born field: every suffix must be
-                        // present and dimension-agreed.
-                        if suffixes.iter().any(|s| s.is_none()) {
-                            return Err(VectorError::Failed(format!(
-                                "qdrant collection {collection:?} carries a partial {field:?} suffix set"
-                            )));
-                        }
-                        let size = suffixes[0].expect("checked above").0;
-                        if size != vector.len() {
-                            return Err(VectorError::DimensionMismatch {
-                                expected: size,
-                                got: vector.len(),
-                            });
-                        }
-                        let writes = [
-                            DistanceMetric::Cosine,
-                            DistanceMetric::Euclidean,
-                            DistanceMetric::Dot,
-                        ]
-                        .map(|metric| format!("{field}__{}", metric_suffix(metric)))
-                        .into();
-                        (serde_json::Map::new(), writes)
-                    } else if let Some((size, _)) = Self::named_config(&config, field) {
-                        // Pre-existing single-metric collection.
-                        if size != vector.len() {
-                            return Err(VectorError::DimensionMismatch {
-                                expected: size,
-                                got: vector.len(),
-                            });
-                        }
-                        (serde_json::Map::new(), vec![field.to_string()])
-                    } else {
-                        return Err(VectorError::Failed(format!(
+                    (serde_json::Map::new(), writes)
+                } else if let Some((size, _)) = Self::named_config(&config, field) {
+                    // Pre-existing single-metric collection.
+                    if size != vector.len() {
+                        return Err(VectorError::DimensionMismatch {
+                            expected: size,
+                            got: vector.len(),
+                        });
+                    }
+                    (serde_json::Map::new(), vec![field.to_string()])
+                } else {
+                    return Err(VectorError::Failed(format!(
                             "qdrant collection {collection:?} does not configure field {field:?}; qdrant's vectors config is fixed at collection creation"
                         )));
-                    }
                 }
-            };
-            if !named_vectors.is_empty() {
-                self.send_ok(
-                    reqwest::Method::PUT,
-                    &format!("/collections/{collection}"),
-                    Some(json!({ "vectors": named_vectors })),
-                )
-                .await?;
             }
-            let mut vector_map = serde_json::Map::new();
-            for name in &write_names {
-                vector_map.insert(name.clone(), json!(vector));
-            }
-            let mut stored = payload.map(payload_json).unwrap_or_default();
-            stored.insert(CONTRACT_ID_PAYLOAD.to_string(), json!(id));
+        };
+        if !named_vectors.is_empty() {
             self.send_ok(
                 reqwest::Method::PUT,
-                &format!("/collections/{collection}/points?wait=true"),
-                Some(json!({ "points": [{
-                    "id": point_id,
-                    "vector": vector_map,
-                    "payload": stored,
-                }]})),
+                &format!("/collections/{collection}"),
+                Some(json!({ "vectors": named_vectors })),
             )
-            .await
-            .map(|_| ())
+            .await?;
+        }
+        let mut vector_map = serde_json::Map::new();
+        for name in &write_names {
+            vector_map.insert(name.clone(), json!(vector));
+        }
+        let mut stored = payload.map(payload_json).unwrap_or_default();
+        stored.insert(CONTRACT_ID_PAYLOAD.to_string(), json!(id));
+        self.send_ok(
+            reqwest::Method::PUT,
+            &format!("/collections/{collection}/points?wait=true"),
+            Some(json!({ "points": [{
+                "id": point_id,
+                "vector": vector_map,
+                "payload": stored,
+            }]})),
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -502,9 +502,7 @@ impl VectorIndex for QdrantVectorIndex {
         field: &'a str,
         vector: &'a [f32],
     ) -> BoxFuture<'a, Result<(), VectorError>> {
-        Box::pin(async move {
-            self.upsert_inner(collection, id, field, vector, None).await
-        })
+        Box::pin(async move { self.upsert_inner(collection, id, field, vector, None).await })
     }
 
     fn upsert_with_payload<'a>(
@@ -515,7 +513,10 @@ impl VectorIndex for QdrantVectorIndex {
         vector: &'a [f32],
         payload: &'a Payload,
     ) -> BoxFuture<'a, Result<(), VectorError>> {
-        Box::pin(async move { self.upsert_inner(collection, id, field, vector, Some(payload)).await })
+        Box::pin(async move {
+            self.upsert_inner(collection, id, field, vector, Some(payload))
+                .await
+        })
     }
     fn search<'a>(
         &'a self,
@@ -651,7 +652,6 @@ impl VectorIndex for QdrantVectorIndex {
         Box::pin(async { Ok(()) })
     }
 }
-
 
 /// Converts qdrant's answer score to the contract's convention —
 /// cosine arrives as similarity (bigger-better already), euclid as a
@@ -922,12 +922,8 @@ mod tests {
     #[test]
     fn the_combinators_flatten_their_children() {
         let both = filter_json(&PayloadFilter::All(vec![
-            PayloadFilter::Exists {
-                key: "a".into(),
-            },
-            PayloadFilter::Exists {
-                key: "b".into(),
-            },
+            PayloadFilter::Exists { key: "a".into() },
+            PayloadFilter::Exists { key: "b".into() },
         ]))
         .expect("renders");
         assert_eq!(both["must"].as_array().expect("must").len(), 2);

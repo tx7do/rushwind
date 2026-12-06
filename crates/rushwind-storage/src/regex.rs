@@ -777,7 +777,9 @@ impl Builder {
             Ast::WordBoundary => {
                 let entry = self.new_state();
                 let exit = self.new_state();
-                self.states[entry].anchors.push((Anchor::WordBoundary, exit));
+                self.states[entry]
+                    .anchors
+                    .push((Anchor::WordBoundary, exit));
                 (entry, exit)
             }
             Ast::NotWordBoundary => {

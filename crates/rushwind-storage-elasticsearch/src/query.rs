@@ -580,11 +580,8 @@ mod tests {
 
         // A mid-pattern anchor still refuses: Lucene has no face for
         // a position that is neither end.
-        let condition = rushwind_storage::Condition::new(
-            "name",
-            Op::Regexp,
-            [Value::Text(r"a\bb".into())],
-        );
+        let condition =
+            rushwind_storage::Condition::new("name", Op::Regexp, [Value::Text(r"a\bb".into())]);
         let err = condition_json(&condition, &mapped).expect_err("refuses");
         assert!(
             matches!(err, rushwind_storage::StorageError::Unsupported(ref m) if m.contains("mid-pattern")),

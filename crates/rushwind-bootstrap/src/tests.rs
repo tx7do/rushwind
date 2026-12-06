@@ -560,10 +560,12 @@ impl rushwind_workflow::WorkflowClient for MockWorkflow {
         'a,
         Result<rushwind_workflow::WorkflowHandle, rushwind_workflow::WorkflowError>,
     > {
-        Box::pin(async { Ok(rushwind_workflow::WorkflowHandle {
-                    name: "w-1".to_string(),
-                    namespace: String::new(),
-                }) })
+        Box::pin(async {
+            Ok(rushwind_workflow::WorkflowHandle {
+                name: "w-1".to_string(),
+                namespace: String::new(),
+            })
+        })
     }
     fn status<'a>(
         &'a self,
@@ -589,8 +591,7 @@ impl rushwind_workflow::WorkflowClient for MockWorkflow {
         Box::pin(async { Ok(()) })
     }
     fn close(&self) -> Result<(), rushwind_workflow::WorkflowError> {
-        self.closed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
@@ -604,8 +605,7 @@ impl rushwind_transaction::TransactionClient for MockTransaction {
         &'a self,
     ) -> rushwind_transaction::BoxFuture<'a, Result<(), rushwind_transaction::TransactionError>>
     {
-        self.closed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
@@ -684,14 +684,16 @@ async fn families_assemble_into_their_exposures() {
             Box::pin(async move {
                 Ok(Arc::new(MockWorkflow {
                     closed: std::sync::atomic::AtomicBool::new(false),
-                }) as Arc<dyn rushwind_workflow::WorkflowClient>)
+                })
+                    as Arc<dyn rushwind_workflow::WorkflowClient>)
             })
         })
         .transaction_factory("mocktransaction", |_settings| {
             Box::pin(async move {
                 Ok(Arc::new(MockTransaction {
                     closed: std::sync::atomic::AtomicBool::new(false),
-                }) as Arc<dyn rushwind_transaction::TransactionClient>)
+                })
+                    as Arc<dyn rushwind_transaction::TransactionClient>)
             })
         })
         .metrics_factory("mockmetrics", |_settings| {
@@ -835,10 +837,12 @@ impl rushwind_workflow::WorkflowClient for MockWorkflowWith {
         'a,
         Result<rushwind_workflow::WorkflowHandle, rushwind_workflow::WorkflowError>,
     > {
-        Box::pin(async { Ok(rushwind_workflow::WorkflowHandle {
-                    name: "w-1".to_string(),
-                    namespace: String::new(),
-                }) })
+        Box::pin(async {
+            Ok(rushwind_workflow::WorkflowHandle {
+                name: "w-1".to_string(),
+                namespace: String::new(),
+            })
+        })
     }
     fn status<'a>(
         &'a self,
@@ -1269,7 +1273,9 @@ servers: []
         .await
         .expect("the first upsert fixes the width");
     assert!(matches!(
-        guarded.upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0]).await,
+        guarded
+            .upsert("docs", "b", "embedding", &[1.0, 2.0, 3.0])
+            .await,
         Err(rushwind_vector::VectorError::DimensionMismatch { .. })
     ));
 

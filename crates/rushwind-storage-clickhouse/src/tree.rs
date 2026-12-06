@@ -31,7 +31,7 @@
 //! scope-checked because its composition reads `id` itself first.
 
 use rushwind_storage::{
-    QueryCtx, Record, RecursiveCte, RepoFuture, Repository, StorageError, Value, Viewer, Scope,
+    QueryCtx, Record, RecursiveCte, RepoFuture, Repository, Scope, StorageError, Value, Viewer,
 };
 
 use crate::{sql, ClickHouseRepo};

@@ -565,7 +565,9 @@ mod tests {
 
     fn input() -> DynamicMessage {
         DynamicMessage::new(
-            pool().get_message_by_name("bind.binder.v1.BindInput").expect("message"),
+            pool()
+                .get_message_by_name("bind.binder.v1.BindInput")
+                .expect("message"),
         )
     }
 
@@ -585,8 +587,14 @@ mod tests {
     fn values_bind_by_name() {
         let mut msg = input();
         bind_form(&mut msg, &pairs(&[("name", &["ada"]), ("count", &["7"])])).expect("bind");
-        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
-        assert_eq!(msg.get_field_by_name("count").expect("count").as_i32(), Some(7));
+        assert_eq!(
+            msg.get_field_by_name("name").expect("name").as_str(),
+            Some("ada")
+        );
+        assert_eq!(
+            msg.get_field_by_name("count").expect("count").as_i32(),
+            Some(7)
+        );
     }
 
     /// An empty value is silently skipped, so it must not count towards
@@ -596,7 +604,10 @@ mod tests {
         let mut msg = input();
         let result = bind_form(&mut msg, &pairs(&[("name", &["", "ada"])]));
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
+        assert_eq!(
+            msg.get_field_by_name("name").expect("name").as_str(),
+            Some("ada")
+        );
     }
 
     #[test]
@@ -625,6 +636,9 @@ mod tests {
     fn unknown_fields_are_skipped() {
         let mut msg = input();
         bind_form(&mut msg, &pairs(&[("nope", &["x"]), ("name", &["ada"])])).expect("bind");
-        assert_eq!(msg.get_field_by_name("name").expect("name").as_str(), Some("ada"));
+        assert_eq!(
+            msg.get_field_by_name("name").expect("name").as_str(),
+            Some("ada")
+        );
     }
 }

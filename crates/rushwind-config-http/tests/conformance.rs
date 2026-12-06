@@ -158,7 +158,8 @@ async fn spawn_flaky_server() -> (String, std::sync::Arc<std::sync::atomic::Atom
                 let mut buffer = [0u8; 512];
                 let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
                 let response = if healthy.load(Ordering::SeqCst) {
-                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh"
+                        .to_string()
                 } else {
                     "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown"
                         .to_string()

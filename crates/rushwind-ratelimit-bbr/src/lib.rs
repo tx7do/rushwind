@@ -135,7 +135,8 @@ impl BbrLimiter {
         // A window shorter than the bucket count truncates the bucket
         // duration to zero, which the index math also divides by —
         // one nanosecond is the floor.
-        let bucket_duration = (config.window / config.bucket_count as u32).max(Duration::from_nanos(1));
+        let bucket_duration =
+            (config.window / config.bucket_count as u32).max(Duration::from_nanos(1));
         let now = clock();
         Self {
             state: Mutex::new(State {

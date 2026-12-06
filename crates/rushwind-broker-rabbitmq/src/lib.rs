@@ -583,7 +583,9 @@ impl Broker for RabbitmqBroker {
                     .next()
                     .await
                     .ok_or_else(|| {
-                        BrokerError::Failed("rabbitmq request: the reply consumer ended".to_string())
+                        BrokerError::Failed(
+                            "rabbitmq request: the reply consumer ended".to_string(),
+                        )
                     })?
                     .map_err(|e| BrokerError::Failed(format!("rabbitmq request reply: {e}")))?;
                 Ok(Message::from_payload(delivery.data))

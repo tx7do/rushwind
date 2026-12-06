@@ -69,7 +69,11 @@ async fn stub(rows: Rows) -> String {
                     }
                 }
                 let request = String::from_utf8_lossy(&request).to_string();
-                let body = request.split("\r\n\r\n").nth(1).unwrap_or_default().to_string();
+                let body = request
+                    .split("\r\n\r\n")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
                 let parent = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|doc| {
@@ -113,13 +117,7 @@ fn keys(rows: &[(Record, u32)]) -> Vec<(i64, u32)> {
 
 #[tokio::test]
 async fn descendants_walk_breadth_first() {
-    let repo = repo(vec![
-        (1, None),
-        (2, Some(1)),
-        (3, Some(1)),
-        (4, Some(2)),
-    ])
-    .await;
+    let repo = repo(vec![(1, None), (2, Some(1)), (3, Some(1)), (4, Some(2))]).await;
     let rows = repo
         .recursive_cte()
         .expect("the engine carries the face")

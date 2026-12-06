@@ -238,7 +238,11 @@ impl ElasticRepo {
                             ColumnKind::Text => Value::Text(text.clone()),
                             // A Json column's scalars read back native.
                             ColumnKind::Json => Value::Text(text.clone()),
-                            ColumnKind::Bool => Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(|| StorageError::Backend(format!("bool from {text:?}")))?),
+                            ColumnKind::Bool => {
+                                Value::Bool(rushwind_storage::parse_bool(text).ok_or_else(
+                                    || StorageError::Backend(format!("bool from {text:?}")),
+                                )?)
+                            }
                             ColumnKind::Int => Value::Int(text.parse().map_err(|_| {
                                 StorageError::Backend(format!("int64 from {text:?}"))
                             })?),

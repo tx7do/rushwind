@@ -303,10 +303,18 @@ impl MilvusVectorIndex {
             PayloadFilter::Range { key, low, high } => {
                 let mut arms = Vec::new();
                 if let Some(low) = low {
-                    arms.push(format!("{} >= {}", Self::expr_key(key), Self::expr_value(low)));
+                    arms.push(format!(
+                        "{} >= {}",
+                        Self::expr_key(key),
+                        Self::expr_value(low)
+                    ));
                 }
                 if let Some(high) = high {
-                    arms.push(format!("{} <= {}", Self::expr_key(key), Self::expr_value(high)));
+                    arms.push(format!(
+                        "{} <= {}",
+                        Self::expr_key(key),
+                        Self::expr_value(high)
+                    ));
                 }
                 if arms.is_empty() {
                     return Err(VectorError::InvalidQuery(
@@ -356,52 +364,52 @@ impl MilvusVectorIndex {
         vector: &[f32],
         payload: Option<&Payload>,
     ) -> Result<(), VectorError> {
-            if vector.is_empty() {
-                return Err(VectorError::InvalidQuery("vector is empty".to_string()));
-            }
-            if id.is_empty() {
-                return Err(VectorError::InvalidQuery("id is empty".to_string()));
-            }
-            for metric in [
-                DistanceMetric::Cosine,
-                DistanceMetric::Euclidean,
-                DistanceMetric::Dot,
-            ] {
-                let name = Self::suffixed(collection, field, metric);
-                match self.exists(&name).await? {
-                    false => {
-                        self.create_collection(&name, metric, vector.len()).await?;
-                    }
-                    true => {
-                        if let Some(size) = self.dimension_of(&name).await? {
-                            if size != vector.len() {
-                                return Err(VectorError::DimensionMismatch {
-                                    expected: size,
-                                    got: vector.len(),
-                                });
-                            }
+        if vector.is_empty() {
+            return Err(VectorError::InvalidQuery("vector is empty".to_string()));
+        }
+        if id.is_empty() {
+            return Err(VectorError::InvalidQuery("id is empty".to_string()));
+        }
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Euclidean,
+            DistanceMetric::Dot,
+        ] {
+            let name = Self::suffixed(collection, field, metric);
+            match self.exists(&name).await? {
+                false => {
+                    self.create_collection(&name, metric, vector.len()).await?;
+                }
+                true => {
+                    if let Some(size) = self.dimension_of(&name).await? {
+                        if size != vector.len() {
+                            return Err(VectorError::DimensionMismatch {
+                                expected: size,
+                                got: vector.len(),
+                            });
                         }
                     }
                 }
-                self.post_v2(
-                    "/v2/vectordb/entities/insert",
-                    {
-                        let mut row = serde_json::Map::new();
-                        row.insert("id".to_string(), json!(id));
-                        row.insert("vector".to_string(), json!(vector));
-                        for (key, value) in payload.into_iter().flatten() {
-                            row.insert(key.clone(), Self::payload_value_json(value));
-                        }
-                        json!({
-                            "collectionName": name,
-                            "data": [row],
-                        })
-                    },
-                    &format!("insert {name}"),
-                )
-                .await?;
             }
-            Ok(())
+            self.post_v2(
+                "/v2/vectordb/entities/insert",
+                {
+                    let mut row = serde_json::Map::new();
+                    row.insert("id".to_string(), json!(id));
+                    row.insert("vector".to_string(), json!(vector));
+                    for (key, value) in payload.into_iter().flatten() {
+                        row.insert(key.clone(), Self::payload_value_json(value));
+                    }
+                    json!({
+                        "collectionName": name,
+                        "data": [row],
+                    })
+                },
+                &format!("insert {name}"),
+            )
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -626,10 +634,11 @@ mod tests {
         .expect("renders");
         assert_eq!(both, "(`a` != null) and (`b` != null)");
 
-        let not = MilvusVectorIndex::filter_expr(&PayloadFilter::Not(Box::new(
-            PayloadFilter::Exists { key: "a".into() },
-        )))
-        .expect("renders");
+        let not =
+            MilvusVectorIndex::filter_expr(&PayloadFilter::Not(Box::new(PayloadFilter::Exists {
+                key: "a".into(),
+            })))
+            .expect("renders");
         assert_eq!(not, "not (`a` != null)");
     }
 

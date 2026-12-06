@@ -244,9 +244,7 @@ impl MemoryVectorIndex {
 /// "absent keys never satisfy a positive leaf".
 fn filter_holds(filter: &PayloadFilter, payload: Option<&Payload>) -> bool {
     match filter {
-        PayloadFilter::Eq { key, value } => {
-            payload.and_then(|p| p.get(key)) == Some(value)
-        }
+        PayloadFilter::Eq { key, value } => payload.and_then(|p| p.get(key)) == Some(value),
         PayloadFilter::In { key, values } => payload
             .and_then(|p| p.get(key))
             .is_some_and(|found| values.contains(found)),
@@ -396,30 +394,30 @@ mod tests {
     #[tokio::test]
     async fn the_combinators_and_ranges_hold() {
         let index = seeded().await;
-        let by_year = VectorQuery::new("v", vec![1.0, 0.0], 5).with_filter(PayloadFilter::All(vec![
-            PayloadFilter::Range {
-                key: "year".into(),
-                low: Some(PayloadValue::Number(2019.0)),
-                high: None,
-            },
-            PayloadFilter::Not(Box::new(PayloadFilter::Eq {
-                key: "tenant".into(),
-                value: PayloadValue::Text("b".into()),
-            })),
-        ]));
+        let by_year =
+            VectorQuery::new("v", vec![1.0, 0.0], 5).with_filter(PayloadFilter::All(vec![
+                PayloadFilter::Range {
+                    key: "year".into(),
+                    low: Some(PayloadValue::Number(2019.0)),
+                    high: None,
+                },
+                PayloadFilter::Not(Box::new(PayloadFilter::Eq {
+                    key: "tenant".into(),
+                    value: PayloadValue::Text("b".into()),
+                })),
+            ]));
         let result = index.search("docs", &by_year).await.expect("search");
         let ids: Vec<&str> = result.hits.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, ["far-b"], "only the 2020 tenant-a point");
 
-        let either = VectorQuery::new("v", vec![1.0, 0.0], 5).with_filter(PayloadFilter::Any(vec![
-            PayloadFilter::In {
-                key: "tenant".into(),
-                values: vec![PayloadValue::Text("b".into())],
-            },
-            PayloadFilter::Exists {
-                key: "year".into(),
-            },
-        ]));
+        let either =
+            VectorQuery::new("v", vec![1.0, 0.0], 5).with_filter(PayloadFilter::Any(vec![
+                PayloadFilter::In {
+                    key: "tenant".into(),
+                    values: vec![PayloadValue::Text("b".into())],
+                },
+                PayloadFilter::Exists { key: "year".into() },
+            ]));
         let result = index.search("docs", &either).await.expect("search");
         assert_eq!(result.hits.len(), 2);
     }
@@ -432,7 +430,12 @@ mod tests {
             key: "lang".into(),
             value: PayloadValue::Text("rust".into()),
         });
-        assert!(index.search("docs", &positive).await.expect("search").hits.is_empty());
+        assert!(index
+            .search("docs", &positive)
+            .await
+            .expect("search")
+            .hits
+            .is_empty());
 
         // Negated, the same absent key matches every point.
         let negated = VectorQuery::new("v", vec![1.0, 0.0], 5).with_filter(PayloadFilter::Not(
@@ -441,7 +444,15 @@ mod tests {
                 value: PayloadValue::Text("rust".into()),
             }),
         ));
-        assert_eq!(index.search("docs", &negated).await.expect("search").hits.len(), 3);
+        assert_eq!(
+            index
+                .search("docs", &negated)
+                .await
+                .expect("search")
+                .hits
+                .len(),
+            3
+        );
     }
 
     #[tokio::test]

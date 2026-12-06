@@ -862,13 +862,12 @@ impl Bootstrap {
         // each may additionally be wrapped in the validating guard.
         let mut vectors: HashMap<String, Arc<dyn VectorIndex>> = HashMap::new();
         for (instance, engine) in &self.config.vectors {
-            let factory =
-                self.vector_factories
-                    .get(&engine.engine)
-                    .ok_or_else(|| BootstrapError::UnknownEngine {
-                        domain: "vector engine".to_string(),
-                        name: engine.engine.clone(),
-                    })?;
+            let factory = self.vector_factories.get(&engine.engine).ok_or_else(|| {
+                BootstrapError::UnknownEngine {
+                    domain: "vector engine".to_string(),
+                    name: engine.engine.clone(),
+                }
+            })?;
             let index = factory(engine.settings.clone()).await?;
             let index: Arc<dyn VectorIndex> = if engine.guard {
                 Arc::new(rushwind_vector_guard::Guard::new(index))
@@ -1037,7 +1036,8 @@ impl Bootstrap {
             "transaction engine"
         );
         if !transactions.is_empty() {
-            let closable: Vec<Arc<dyn TransactionClient>> = transactions.values().cloned().collect();
+            let closable: Vec<Arc<dyn TransactionClient>> =
+                transactions.values().cloned().collect();
             builder = builder.before_stop(move |_budget| {
                 let closable = closable.clone();
                 async move {
