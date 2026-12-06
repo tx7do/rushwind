@@ -60,7 +60,7 @@
 #![deny(missing_docs)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -82,6 +82,12 @@ use tokio_util::sync::CancellationToken;
 const DEFAULT_EXCHANGE: &str = "amq.topic";
 /// The broker-side pseudo-queue of AMQP direct reply-to.
 const DIRECT_REPLY_TO: &str = "amq.rabbitmq.reply-to";
+
+/// Prefix of the per-request reply queues `request` declares. Deliberately
+/// not under `amq.` — a declaration inside the reserved `amq.*` namespace
+/// crashes the broker's queue-type server (`rabbit_policy:set([error])`,
+/// answered as INTERNAL_ERROR), so the queue is a plain user-named one.
+const REPLY_QUEUE_PREFIX: &str = "rushwind.reply-to";
 
 /// Re-open backoff floor — the upstream `defaultMinResubscribeDelay`.
 const MIN_RESUBSCRIBE_DELAY: Duration = Duration::from_millis(100);
@@ -123,6 +129,8 @@ struct Inner {
     redial: Mutex<()>,
     /// Subscribed topics and their teardown state, keyed by topic.
     subscriptions: Mutex<HashMap<String, Arc<SubscriptionShared>>>,
+    /// Mints the per-request reply queue names.
+    replies: AtomicU64,
 }
 
 impl Inner {
@@ -139,6 +147,12 @@ impl Inner {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// The next reply queue name. Unique per request so concurrent
+    /// requests on one connection never share a queue.
+    fn next_reply(&self) -> u64 {
+        self.replies.fetch_add(1, Ordering::SeqCst)
     }
 
     /// Installs a freshly dialed connection and wakes every
@@ -272,6 +286,7 @@ impl RabbitmqBroker {
                 closed: AtomicBool::new(false),
                 redial: Mutex::new(()),
                 subscriptions: Mutex::new(HashMap::new()),
+                replies: AtomicU64::new(0),
             }),
             ack_mode,
         })
@@ -352,6 +367,15 @@ async fn dispatch(delivery: Delivery, handler: &Handler, mode: AckMode) {
                 );
             }
         }
+    }
+    // `reply_to` is an AMQP *property*, not a header, but the
+    // request-reply contract reads it from the headers. Surface it
+    // there so a responder can address the answer without speaking
+    // lapin.
+    if let Some(reply_to) = delivery.properties.reply_to() {
+        message
+            .headers
+            .insert("reply_to".to_string(), reply_to.as_str().to_string());
     }
     match mode {
         AckMode::Auto => {
@@ -490,10 +514,9 @@ impl Broker for RabbitmqBroker {
                     lapin::types::AMQPValue::LongString(value.as_bytes().into()),
                 );
             }
-            // A direct reply-to answer goes to the pseudo-queue on the
-            // default exchange; everything else rides the configured
-            // topic exchange.
-            let exchange = if topic.starts_with(DIRECT_REPLY_TO) {
+            // A reply goes to its queue on the default exchange;
+            // everything else rides the configured topic exchange.
+            let exchange = if topic.starts_with(REPLY_QUEUE_PREFIX) || topic == DIRECT_REPLY_TO {
                 ""
             } else {
                 DEFAULT_EXCHANGE
@@ -514,12 +537,19 @@ impl Broker for RabbitmqBroker {
         })
     }
 
-    /// AMQP direct reply-to: the consumer subscribes to the
-    /// broker-side pseudo-queue `amq.rabbitmq.reply-to` in no-ack mode
-    /// (the queue is per-channel and needs no declaration), the
-    /// request publishes with `reply_to` pointing at it, and the first
-    /// reply settles the call. The channel closes on every exit, which
-    /// retires the pseudo-queue with it.
+    /// Request-reply over a declared reply queue: the request publishes
+    /// on the topic exchange with `reply_to` pointing at a queue this
+    /// call declares, and the first reply settles the call. The queue is
+    /// exclusive and `auto_delete`, so it retires with this consumer;
+    /// the channel closes on every exit.
+    ///
+    /// A declared queue rather than AMQP's `amq.rabbitmq.reply-to`
+    /// pseudo-queue: the pseudo-queue is only reachable from the channel
+    /// that consumes it, and a responder answers with an ordinary
+    /// `publish`, which opens its own channel — the reply was silently
+    /// dropped and every request sat out its full budget. Declaring
+    /// under the reserved `amq.` namespace is no help either; it crashes
+    /// the broker's queue-type server, hence [`REPLY_QUEUE_PREFIX`].
     fn request<'a>(
         &'a self,
         topic: &'a str,
@@ -539,9 +569,26 @@ impl Broker for RabbitmqBroker {
                 .await
                 .map_err(|e| BrokerError::Failed(format!("rabbitmq channel: {e}")))?;
             let outcome = async {
+                // A declared, uniquely named reply queue — see the
+                // `request` doc for why not the pseudo-queue. Exclusive
+                // and `auto_delete`, so it retires with this consumer.
+                let reply_queue = format!("{REPLY_QUEUE_PREFIX}.{}", self.inner.next_reply());
+                channel
+                    .queue_declare(
+                        reply_queue.as_str().into(),
+                        QueueDeclareOptions {
+                            durable: false,
+                            exclusive: true,
+                            auto_delete: true,
+                            ..QueueDeclareOptions::default()
+                        },
+                        FieldTable::default(),
+                    )
+                    .await
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq reply queue: {e}")))?;
                 let mut consumer = channel
                     .basic_consume(
-                        DIRECT_REPLY_TO.into(),
+                        reply_queue.as_str().into(),
                         "".into(),
                         BasicConsumeOptions {
                             no_ack: true,
@@ -550,7 +597,7 @@ impl Broker for RabbitmqBroker {
                         FieldTable::default(),
                     )
                     .await
-                    .map_err(|e| BrokerError::Failed(format!("rabbitmq direct reply-to: {e}")))?;
+                    .map_err(|e| BrokerError::Failed(format!("rabbitmq reply consumer: {e}")))?;
 
                 let mut headers = FieldTable::default();
                 for (key, value) in &message.headers {
@@ -561,14 +608,16 @@ impl Broker for RabbitmqBroker {
                 }
                 let properties = BasicProperties::default()
                     .with_headers(headers)
-                    .with_reply_to(DIRECT_REPLY_TO.into());
-                // The default exchange routes by queue name — the
-                // only exchange the direct reply-to pseudo-queue is
-                // reachable on, so the responder's own `publish`
-                // onto `reply_to` lands too.
+                    .with_reply_to(reply_queue.as_str().into());
+                // The request goes out on the configured topic exchange,
+                // the same one subscriptions bind on — the default
+                // exchange would route only by queue name and never reach
+                // the responder's binding. The reply queue is a different
+                // matter: that one is reached on the default exchange, so
+                // the responder's plain `publish` onto `reply_to` lands.
                 channel
                     .basic_publish(
-                        "".into(),
+                        DEFAULT_EXCHANGE.into(),
                         topic.into(),
                         BasicPublishOptions::default(),
                         &message.payload,

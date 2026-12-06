@@ -156,12 +156,20 @@ async fn manual_mode_acks_and_requeues_through_the_hooks() {
     // the poison's REQ logged a requeue (which redelivers — the
     // in-flight table legitimately holds the redelivery, so the old
     // empty-in-flight assertion no longer holds under real REQ
-    // semantics).
-    assert!(mock.fin_total() >= 1, "the clean FIN settled");
-    assert!(
-        mock.requeue_total() >= 1,
-        "the poison's REQ logged a requeue"
-    );
+    // semantics). The hook's `outcome` is recorded when the ack call
+    // returns, which is before the frame reaches the mock, so poll for
+    // the frames rather than reading the counters the instant the loop
+    // breaks.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while mock.fin_total() < 1 || mock.requeue_total() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the settle frames never landed; fin {:?}, requeue {:?}",
+            mock.fin_total(),
+            mock.requeue_total()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// REQ 0 really redelivers — offline: the requeued message returns to
