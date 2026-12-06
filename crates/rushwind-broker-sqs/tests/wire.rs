@@ -405,9 +405,23 @@ async fn unsubscribe_stops_the_pump() {
 
     subscriber.unsubscribe().await.expect("unsubscribe");
     // One receive may still be in flight when the stop lands; wait it
-    // out, then observe.
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    let receives_at_stop = mock.receive_count();
+    // out by watching the counter hold still across a full backoff
+    // window. A fixed sleep under-shoots on a loaded runner and the
+    // late receive then trips the "must stop receiving" pin.
+    let mut receives_at_stop = mock.receive_count();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let now = mock.receive_count();
+        if now == receives_at_stop {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pump never went quiet after the stop"
+        );
+        receives_at_stop = now;
+    }
 
     mock.enqueue("after-stop-1", "via", "mock");
     mock.enqueue("after-stop-2", "via", "mock");
@@ -484,7 +498,17 @@ async fn duplicate_subscribe_retires_the_old_pump() {
         .expect("non-empty");
     assert_eq!(String::from_utf8_lossy(&received), "to-the-newest");
 
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // Both stops are load-sensitive: under a full-workspace run the
+    // pumps take far longer than a fixed sleep to reach their loop
+    // tops. Poll to the condition instead.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while mock.deleted_total() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replacement pump never pulled"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         rx_first.try_recv().is_err(),
         "the retired handler must stay silent"
@@ -501,7 +525,23 @@ async fn duplicate_subscribe_retires_the_old_pump() {
         .await
         .expect("stale unsubscribe is a no-op");
     second.unsubscribe().await.expect("owner unsubscribe");
-    let receives_after_owner_unsub = mock.receive_count();
+    // The stop is read at the pump's loop top, so a poll already in
+    // flight when the stop landed still completes: wait for the count
+    // to hold still across a full backoff window, then pin it.
+    let mut receives_after_owner_unsub = mock.receive_count();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let now = mock.receive_count();
+        if now == receives_after_owner_unsub {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner unsubscribe never stopped the replacement's pump"
+        );
+        receives_after_owner_unsub = now;
+    }
     mock.enqueue("only-if-stopped-wrong", "via", "mock");
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(

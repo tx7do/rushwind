@@ -70,20 +70,46 @@ async fn level_change_applies_without_restart() {
     // Each probe carries its own ordinal: a probe that lands before the
     // new filter is installed writes its own line, so re-testing the
     // same string would never observe the change.
+    //
+    // Absence alone is a weak signal — the sink flushes per line, but a
+    // read that lands between the write and the flush (or before the
+    // watcher has run at all) sees the probe missing and would declare
+    // the reload applied early, letting `info-after-reload` slip
+    // through the old filter. Require the absence to hold for two
+    // consecutive probes before believing it.
     let mut applied = false;
+    let mut quiet_streak = 0;
     for tick in 0..100 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let probe = format!("probe-{tick}");
         tracing::info!(target: "smoke.reload", "{}", probe);
-        if !file_contents(&dir).contains(&probe) {
-            applied = true;
-            break;
+        if file_contents(&dir).contains(&probe) {
+            quiet_streak = 0;
+        } else {
+            quiet_streak += 1;
+            if quiet_streak >= 2 {
+                applied = true;
+                break;
+            }
         }
     }
     assert!(
         applied,
         "the reload watcher never applied the tightened level within 20s"
     );
+
+    // The filter is in place; a warn must still reach the sink. Its
+    // arrival proves the output is live and flushed, so the following
+    // info line is judged by the new level and not by a lagging writer.
+    tracing::warn!(target: "smoke.reload", "sentinel-after-reload");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !file_contents(&dir).contains("sentinel-after-reload") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sink went quiet after the reload"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     tracing::info!(target: "smoke.reload", "info-after-reload");
     tracing::warn!(target: "smoke.reload", "warn-after-reload");

@@ -65,6 +65,13 @@ impl ConductorMock {
             entry.1 = status.to_string();
         }
     }
+
+    /// Whether the start for id `id` has landed. Setting a status for a
+    /// workflow the mock has not seen yet is a silent no-op, so a pin
+    /// that races its own submit must wait on this first.
+    pub fn has_workflow(&self, id: &str) -> bool {
+        self.inner.lock().expect("mock").workflows.contains_key(id)
+    }
 }
 
 /// Boots the mock; returns the server base URL and the handle.

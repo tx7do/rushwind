@@ -411,6 +411,36 @@ fn default_retry_interval() -> Duration {
 mod tests {
     use super::*;
 
+    /// Reads one HTTP request off `socket` through the end of its body.
+    /// The content length is honoured so a chunked arrival is drained
+    /// before the caller responds.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+
+        let mut raw = Vec::new();
+        let mut buffer = vec![0u8; 8_192];
+        let header_end = loop {
+            let read = socket.read(&mut buffer).await.expect("read");
+            assert!(read > 0, "the client closed before sending a request");
+            raw.extend_from_slice(&buffer[..read]);
+            if let Some(position) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while raw.len() < header_end + length {
+            let read = socket.read(&mut buffer).await.expect("read body");
+            assert!(read > 0, "the client closed mid-body");
+            raw.extend_from_slice(&buffer[..read]);
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
     fn settings(endpoint: &str) -> UploadSettings {
         UploadSettings {
             endpoint: endpoint.to_owned(),
@@ -519,7 +549,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn put_file_signs_and_puts_the_object() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -527,13 +557,19 @@ mod tests {
         let address = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buffer = vec![0u8; 8_192];
-            let read = socket.read(&mut buffer).await.expect("read");
+            // Read until the body is fully in: the client streams the
+            // PUT, so a single read can return headers only. Responding
+            // and dropping the socket while the body is still arriving
+            // makes the kernel RST the connection, and the client then
+            // sees a synthetic 502 instead of our 200. `read_request`
+            // stops at the end of the body, not at the first chunk.
+            let request = read_request(&mut socket).await;
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
                 .await
                 .expect("write");
-            String::from_utf8_lossy(&buffer[..read]).into_owned()
+            socket.flush().await.expect("flush");
+            request
         });
 
         let directory = tempfile::tempdir().expect("tempdir");

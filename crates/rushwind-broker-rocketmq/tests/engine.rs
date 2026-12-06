@@ -308,8 +308,24 @@ async fn unsubscribe_stops_the_pump() {
     // The quiesce: any receive already in flight when the stop landed
     // completes against the pre-stop queue (empty here), and the
     // pump's next loop-top check observes the stop — the post-publish
-    // message cannot reach a stopped subscription.
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // message cannot reach a stopped subscription. Watch the pull
+    // counter hold still rather than trusting a fixed sleep: on a
+    // loaded runner the in-flight pull outlives it and would consume
+    // the post-stop message.
+    let mut pulls_at_stop = mock.pull_count("orders");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let now = mock.pull_count("orders");
+        if now == pulls_at_stop {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pump never went quiet after the stop"
+        );
+        pulls_at_stop = now;
+    }
     engine
         .publish("events", Message::from_payload(b"second".to_vec()))
         .await

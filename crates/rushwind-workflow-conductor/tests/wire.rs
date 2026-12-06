@@ -33,6 +33,21 @@ fn manifest() -> serde_json::Value {
     })
 }
 
+/// Waits until the mock has seen the start for `name`.
+/// `set_status` is a silent no-op for an id the mock does not hold, so
+/// a pin that completes a workflow from outside the run must land after
+/// the submit — otherwise the run polls `Running` forever.
+async fn wait_for_workflow(mock: &common::ConductorMock, name: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !mock.has_workflow(name) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the start for {name} never reached the mock"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn submit_stamps_the_caller_id_and_sends_the_manifest() {
     let (server, mock) = spawn_conductor().await;
@@ -172,8 +187,11 @@ async fn the_worker_polls_to_terminal() {
         async move { rushwind_workflow::WorkflowWorker::run(worker, &spec).await }
     };
     let (outcome, _) = tokio::join!(run, async {
-        // The workflow completes while the worker polls.
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // The workflow completes while the worker polls. Wait for the
+        // submit to land first: setting a status for an id the mock has
+        // not seen is a silent no-op, and the run then polls `Running`
+        // forever.
+        wait_for_workflow(&mock, "wf-worker").await;
         mock.set_status("wf-worker", "COMPLETED");
     });
     let status = outcome.expect("run to terminal");
@@ -202,7 +220,7 @@ async fn the_worker_survives_a_lagging_status_read() {
         async move { rushwind_workflow::WorkflowWorker::run(worker, &spec).await }
     };
     let (outcome, _) = tokio::join!(run, async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_workflow(&mock, "wf-lag").await;
         mock.set_status("wf-lag", "COMPLETED");
     });
     let status = outcome.expect("the lagging reads must not end the run");
