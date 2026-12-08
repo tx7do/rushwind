@@ -57,6 +57,7 @@ rushwind-workflow-memory = { path = "crates/rushwind-workflow-memory", version =
 rushwind-workflow-argo = { path = "crates/rushwind-workflow-argo", version = "0.0.1" }
 rushwind-workflow-temporal = { path = "crates/rushwind-workflow-temporal", version = "0.0.1" }
 rushwind-workflow-conductor = { path = "crates/rushwind-workflow-conductor", version = "0.0.1" }
+rushwind-flow = { path = "crates/rushwind-flow", version = "0.0.1" }
 
 rushwind-cache = { path = "crates/rushwind-cache", version = "0.0.1" }
 rushwind-cache-redis = { path = "crates/rushwind-cache-redis", version = "0.0.1" }
@@ -310,7 +311,7 @@ quick-xml = { version = "0.42", features = ["serialize"] }
 unsafe_code = "deny"
 
 # Test builds carry line tables only. The full symbol bloat (rlib
-# debuginfo plus every test binary's .pdb) runs to ~44 GB on a 167-crate
+# debuginfo plus every test binary's .pdb) runs to ~44 GB on a 170-crate
 # workspace; line tables keep backtraces readable at a fraction of it.
 [profile.dev]
 debug = 1

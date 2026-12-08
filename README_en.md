@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The full walkthrough (including the three lifecycle primitives `Server` / `StopSignal` / `App`) is tutorial [01 · Lifecycle and the first service](./docs/tutorials/01-hello-rushwind.md) (Chinese); the whole 13-chapter series is at [docs/tutorials](./docs/tutorials/README.md). Runnable examples live in [examples/](./examples). As the project grows there is no hand-written assembly: `rushwind-bootstrap` assembles every domain's engines, the HTTP server, and the cron transport from one YAML into a single lifecycle (tutorial [02 · The assembler and configuration](./docs/tutorials/02-bootstrap-and-config.md) (Chinese), full example [`examples/bootstrap-demo`](./examples/bootstrap-demo)).
+The full walkthrough (including the three lifecycle primitives `Server` / `StopSignal` / `App`) is tutorial [01 · Lifecycle and the first service](./docs/tutorials/01-hello-rushwind.md) (Chinese); the whole 14-chapter series is at [docs/tutorials](./docs/tutorials/README.md). Runnable examples live in [examples/](./examples). As the project grows there is no hand-written assembly: `rushwind-bootstrap` assembles every domain's engines, the HTTP server, and the cron transport from one YAML into a single lifecycle (tutorial [02 · The assembler and configuration](./docs/tutorials/02-bootstrap-and-config.md) (Chinese), full example [`examples/bootstrap-demo`](./examples/bootstrap-demo)).
 
 ## Reference implementations and ecosystem
 
@@ -351,7 +351,7 @@ Every phase's budget is minted fresh **at the moment that phase begins**, never 
 | [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC session middleware contract (Chinese) |
 | [docs/security-authn-authz.md](./docs/security-authn-authz.md) | Authn/authz layer contracts and threat-surface notes (Chinese) |
 | [docs/threat-model.md](./docs/threat-model.md) | Threat model (Chinese) |
-| [docs/tutorials](./docs/tutorials/README.md) | The 13-chapter tutorial series: lifecycle → assembly & config → storage contract → query syntax → HTTP stack → authn/authz → messaging → cache → registry & resilience → observability → scripting → transports → testing (Chinese) |
+| [docs/tutorials](./docs/tutorials/README.md) | The 14-chapter tutorial series: lifecycle → assembly & config → storage contract → query syntax → HTTP stack → authn/authz → messaging → cache → registry & resilience → observability → scripting → transports → testing → workflow (Chinese) |
 
 ## For adapter authors
 

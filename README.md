@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-完整走法（含生命周期三原语 `Server` / `StopSignal` / `App` 的解释）见教程 [01 · 生命周期与第一个服务](./docs/tutorials/01-hello-rushwind.md)，全系列 13 章见 [docs/tutorials](./docs/tutorials/README.md)。可运行的完整示例见 [examples/](./examples)。项目长大后无需手写装配：`rushwind-bootstrap` 把各域引擎、HTTP 服务器与 cron 传输从一份 YAML 装配进单一生命周期（教程 [02 · 装配器与配置](./docs/tutorials/02-bootstrap-and-config.md)，完整示例 [`examples/bootstrap-demo`](./examples/bootstrap-demo)）。
+完整走法（含生命周期三原语 `Server` / `StopSignal` / `App` 的解释）见教程 [01 · 生命周期与第一个服务](./docs/tutorials/01-hello-rushwind.md)，全系列 14 章见 [docs/tutorials](./docs/tutorials/README.md)。可运行的完整示例见 [examples/](./examples)。项目长大后无需手写装配：`rushwind-bootstrap` 把各域引擎、HTTP 服务器与 cron 传输从一份 YAML 装配进单一生命周期（教程 [02 · 装配器与配置](./docs/tutorials/02-bootstrap-and-config.md)，完整示例 [`examples/bootstrap-demo`](./examples/bootstrap-demo)）。
 
 ## 实例与生态
 
@@ -361,7 +361,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC 会话中间件契约 |
 | [docs/security-authn-authz.md](./docs/security-authn-authz.md) | 认证/鉴权层契约与威胁面速记 |
 | [docs/threat-model.md](./docs/threat-model.md) | 威胁模型 |
-| [docs/tutorials](./docs/tutorials/README.md) | 13 章系列教程：生命周期 → 装配与配置 → 存储契约 → 查询语法 → HTTP 服务栈 → 认证鉴权 → 消息 → 缓存 → 注册发现与韧性 → 可观测 → 脚本 → 多协议传输 → 测试 |
+| [docs/tutorials](./docs/tutorials/README.md) | 14 章系列教程：生命周期 → 装配与配置 → 存储契约 → 查询语法 → HTTP 服务栈 → 认证鉴权 → 消息 → 缓存 → 注册发现与韧性 → 可观测 → 脚本 → 多协议传输 → 测试 → 工作流 |
 
 ## 给适配器作者
 
