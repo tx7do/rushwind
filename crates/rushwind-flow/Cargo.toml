@@ -1,0 +1,19 @@
+[package]
+name = "rushwind-flow"
+description = "Approval-flow engine contract for RushWind: the upstream go-wind-flow token state machine, graph walker, gateway semantics and SPI (store/identity/evaluator) — the in-process half of the workflow domain, engine-core with zero third-party dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
