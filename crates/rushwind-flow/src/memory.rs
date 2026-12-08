@@ -10,7 +10,9 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 
 use crate::error::{FlowError, Result};
-use crate::runtime::{HistoryEvent, Instance, InstanceStatus, Task, TaskStatus, Token, TokenStatus};
+use crate::runtime::{
+    HistoryEvent, Instance, InstanceStatus, Task, TaskStatus, Token, TokenStatus,
+};
 use crate::spi::{DefinitionStore, HistoryStore, InstanceStore, Store, TaskStore, TokenStore};
 
 #[derive(Debug, Default)]
@@ -256,7 +258,9 @@ impl TaskStore for MemoryStore {
             .tasks
             .values()
             .filter(|t| {
-                t.tenant_id == tenant_id && t.assignee == assignee && t.status == TaskStatus::Pending
+                t.tenant_id == tenant_id
+                    && t.assignee == assignee
+                    && t.status == TaskStatus::Pending
             })
             .cloned()
             .collect();

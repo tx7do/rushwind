@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use crate::error::{FlowError, Result};
 use crate::importer::{Exporter, Importer};
 use crate::model::{
-    ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, Definition, Edge, Node, NodeType, RejectMode,
-    ScriptSpec, Strategy, TimerAction, TimerSpec,
+    ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, Definition, Edge, Node, NodeType,
+    RejectMode, ScriptSpec, Strategy, TimerAction, TimerSpec,
 };
 use crate::runtime::Duration;
 
@@ -124,7 +124,8 @@ fn unescape(s: &str) -> String {
 }
 
 fn parse_xml(data: &[u8]) -> Result<Elem> {
-    let text = std::str::from_utf8(data).map_err(|e| FlowError::Import(format!("bpmn xml is not utf-8: {e}")))?;
+    let text = std::str::from_utf8(data)
+        .map_err(|e| FlowError::Import(format!("bpmn xml is not utf-8: {e}")))?;
     let bytes = text.as_bytes();
     let mut pos = 0_usize;
     let mut stack: Vec<Elem> = Vec::new();
@@ -244,7 +245,10 @@ fn parse_xml(data: &[u8]) -> Result<Elem> {
     }
 
     if !stack.is_empty() {
-        return Err(FlowError::Import(format!("unclosed XML tag <{}>", stack[0].name)));
+        return Err(FlowError::Import(format!(
+            "unclosed XML tag <{}>",
+            stack[0].name
+        )));
     }
     root.ok_or_else(|| FlowError::Import("empty bpmn xml".into()))
 }
@@ -293,12 +297,14 @@ fn split_attrs(s: &str) -> Vec<&str> {
 pub fn parse_iso_duration(s: &str) -> Result<std::time::Duration> {
     let s = s.trim();
     if s.is_empty() {
-        return Err(FlowError::InvalidDefinition("empty ISO8601 duration".into()));
+        return Err(FlowError::InvalidDefinition(
+            "empty ISO8601 duration".into(),
+        ));
     }
     let upper = s.to_ascii_uppercase();
-    let rest = upper
-        .strip_prefix('P')
-        .ok_or_else(|| FlowError::InvalidDefinition(format!("invalid ISO8601 duration {s:?}: missing P")))?;
+    let rest = upper.strip_prefix('P').ok_or_else(|| {
+        FlowError::InvalidDefinition(format!("invalid ISO8601 duration {s:?}: missing P"))
+    })?;
     let (date_part, time_part) = match rest.find('T') {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
@@ -317,9 +323,11 @@ pub fn parse_iso_duration(s: &str) -> Result<std::time::Duration> {
                     "invalid ISO8601 duration {s:?}: {ctx} unit {ch:?} unsupported"
                 )));
             };
-            let value: f64 = num
-                .parse()
-                .map_err(|_| FlowError::InvalidDefinition(format!("invalid ISO8601 duration {s:?}: bad number {num:?}")))?;
+            let value: f64 = num.parse().map_err(|_| {
+                FlowError::InvalidDefinition(format!(
+                    "invalid ISO8601 duration {s:?}: bad number {num:?}"
+                ))
+            })?;
             total += value * factor;
             num.clear();
         }
@@ -398,7 +406,10 @@ fn invalid(message: impl Into<String>) -> FlowError {
 pub fn parse(data: &[u8]) -> Result<Definition> {
     let root = parse_xml(data)?;
     if root.name != "definitions" {
-        return Err(invalid(format!("root element is <{}>, want <definitions>", root.name)));
+        return Err(invalid(format!(
+            "root element is <{}>, want <definitions>",
+            root.name
+        )));
     }
     let processes = root.kids("process");
     let Some(process) = processes.first() else {
@@ -419,12 +430,15 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
 
     for s in process.kids("startEvent") {
         let mut node = Node::empty(s.attr("id"), s.attr("name"), NodeType::StartEvent);
-        node.documentation = s.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = s
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         if let Some(timer) = s.child("timerEventDefinition") {
             if let Some(d) = timer.child("timeDuration") {
                 if !d.inner_text().trim().is_empty() {
-                    let dur = parse_iso_duration(&d.inner_text())
-                        .map_err(|e| FlowError::InvalidDefinition(format!("startEvent {}: {e}", node.id)))?;
+                    let dur = parse_iso_duration(&d.inner_text()).map_err(|e| {
+                        FlowError::InvalidDefinition(format!("startEvent {}: {e}", node.id))
+                    })?;
                     node.timer = Some(TimerSpec {
                         duration: Duration(dur),
                         action: TimerAction::None,
@@ -442,7 +456,9 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
             NodeType::EndEvent
         };
         let mut node = Node::empty(s.attr("id"), s.attr("name"), kind);
-        node.documentation = s.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = s
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         if let Some(err) = s.child("errorEventDefinition") {
             node.error_code = err.attr("errorRef").trim().to_owned();
         }
@@ -454,10 +470,15 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
         insert(&mut def, node)?;
     }
 
-    for (tag, kind) in [("scriptTask", NodeType::ScriptTask), ("serviceTask", NodeType::ServiceTask)] {
+    for (tag, kind) in [
+        ("scriptTask", NodeType::ScriptTask),
+        ("serviceTask", NodeType::ServiceTask),
+    ] {
         for t in process.kids(tag) {
             let mut node = Node::empty(t.attr("id"), t.attr("name"), kind);
-            node.documentation = t.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+            node.documentation = t
+                .child("documentation")
+                .map_or(String::new(), |d| d.inner_text().trim().to_owned());
             if let Some(script) = t.child("script") {
                 node.script = Some(ScriptSpec {
                     lang: t.attr("scriptFormat"),
@@ -470,8 +491,14 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
     }
 
     for ev in process.kids("intermediateCatchEvent") {
-        let mut node = Node::empty(ev.attr("id"), ev.attr("name"), NodeType::IntermediateTimerEvent);
-        node.documentation = ev.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        let mut node = Node::empty(
+            ev.attr("id"),
+            ev.attr("name"),
+            NodeType::IntermediateTimerEvent,
+        );
+        node.documentation = ev
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         if let Some(timer) = ev.child("timerEventDefinition") {
             let dur = timer
                 .child("timeDuration")
@@ -484,10 +511,9 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
                 )));
             }
             node.timer = Some(TimerSpec {
-                duration: Duration(
-                    parse_iso_duration(&dur)
-                        .map_err(|e| FlowError::InvalidDefinition(format!("intermediateCatchEvent {}: {e}", node.id)))?,
-                ),
+                duration: Duration(parse_iso_duration(&dur).map_err(|e| {
+                    FlowError::InvalidDefinition(format!("intermediateCatchEvent {}: {e}", node.id))
+                })?),
                 action: TimerAction::None,
             });
         } else if let Some(msg) = ev.child("messageEventDefinition") {
@@ -511,7 +537,9 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
     for be in process.kids("boundaryEvent") {
         let mut node = Node::empty(be.attr("id"), be.attr("name"), NodeType::BoundaryEvent);
         node.attached_to = be.attr("attachedToRef");
-        node.documentation = be.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = be
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         let cancel = be.attr("cancelActivity");
         node.interrupting = Some(cancel.is_empty() || cancel.eq_ignore_ascii_case("true"));
         if let Some(err) = be.child("errorEventDefinition") {
@@ -531,10 +559,9 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
             )));
         }
         node.timer = Some(TimerSpec {
-            duration: Duration(
-                parse_iso_duration(&dur)
-                    .map_err(|e| FlowError::InvalidDefinition(format!("boundaryEvent {}: {e}", node.id)))?,
-            ),
+            duration: Duration(parse_iso_duration(&dur).map_err(|e| {
+                FlowError::InvalidDefinition(format!("boundaryEvent {}: {e}", node.id))
+            })?),
             action: TimerAction::None,
         });
         insert(&mut def, node)?;
@@ -548,14 +575,18 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
         for g in process.kids(tag) {
             let mut node = Node::empty(g.attr("id"), g.attr("name"), kind);
             node.default_edge = g.attr("default");
-            node.documentation = g.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+            node.documentation = g
+                .child("documentation")
+                .map_or(String::new(), |d| d.inner_text().trim().to_owned());
             insert(&mut def, node)?;
         }
     }
 
     for c in process.kids("callActivity") {
         let mut node = Node::empty(c.attr("id"), c.attr("name"), NodeType::CallActivity);
-        node.documentation = c.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = c
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         let (key, version) = split_called_element(&c.attr("calledElement"));
         node.subprocess_key = key;
         node.subprocess_version = version;
@@ -608,7 +639,9 @@ fn insert(def: &mut Definition, node: Node) -> Result<()> {
 
 fn build_user_task(t: &Elem) -> Result<Node> {
     let mut node = Node::empty(t.attr("id"), t.attr("name"), NodeType::UserTask);
-    node.documentation = t.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+    node.documentation = t
+        .child("documentation")
+        .map_or(String::new(), |d| d.inner_text().trim().to_owned());
     let spec = parse_ext(t.child("extensionElements"));
 
     let mut rules = spec.approvers.clone();
@@ -653,7 +686,9 @@ fn build_user_task(t: &Elem) -> Result<Node> {
 }
 
 fn parse_ext(e: Option<&Elem>) -> ExtSpec {
-    let Some(e) = e else { return ExtSpec::default() };
+    let Some(e) = e else {
+        return ExtSpec::default();
+    };
     let text = e.inner_text();
     let text = text.trim();
     if text.is_empty() {
@@ -746,7 +781,10 @@ fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
         )));
     }
     let ends = sp.kids("endEvent");
-    if ends.iter().any(|e| e.child("errorEventDefinition").is_some()) {
+    if ends
+        .iter()
+        .any(|e| e.child("errorEventDefinition").is_some())
+    {
         return Err(invalid(format!(
             "embedded subProcess {id} error end unsupported (flatten v1)"
         )));
@@ -808,7 +846,9 @@ fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
     for tag in ["scriptTask", "serviceTask"] {
         for t in sp.kids(tag) {
             let mut node = Node::empty(t.attr("id"), t.attr("name"), NodeType::ScriptTask);
-            node.documentation = t.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+            node.documentation = t
+                .child("documentation")
+                .map_or(String::new(), |d| d.inner_text().trim().to_owned());
             if let Some(script) = t.child("script") {
                 node.script = Some(ScriptSpec {
                     lang: t.attr("scriptFormat"),
@@ -822,7 +862,9 @@ fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
     }
     for g in sp.kids("exclusiveGateway") {
         let mut node = Node::empty(g.attr("id"), g.attr("name"), NodeType::ExclusiveGateway);
-        node.documentation = g.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = g
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         let default = g.attr("default");
         node.default_edge = if default.is_empty() {
             String::new()
@@ -834,7 +876,9 @@ fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
     }
     for g in sp.kids("parallelGateway") {
         let mut node = Node::empty(g.attr("id"), g.attr("name"), NodeType::ParallelGateway);
-        node.documentation = g.child("documentation").map_or(String::new(), |d| d.inner_text().trim().to_owned());
+        node.documentation = g
+            .child("documentation")
+            .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         node.id = format!("{prefix}{}", node.id);
         insert(def, node)?;
     }
@@ -895,28 +939,41 @@ pub fn write(def: &Definition) -> String {
         let doc = if node.documentation.is_empty() {
             String::new()
         } else {
-            format!("      <documentation>{}</documentation>\n", esc(&node.documentation))
+            format!(
+                "      <documentation>{}</documentation>\n",
+                esc(&node.documentation)
+            )
         };
         let id = esc(&node.id);
         let name = esc(&node.name);
         match node.kind {
             NodeType::StartEvent | NodeType::EndEvent => {
-                let tag = if node.kind == NodeType::StartEvent { "startEvent" } else { "endEvent" };
+                let tag = if node.kind == NodeType::StartEvent {
+                    "startEvent"
+                } else {
+                    "endEvent"
+                };
                 if doc.is_empty() {
                     out.push_str(&format!("    <{tag} id=\"{id}\" name=\"{name}\"/>\n"));
                 } else {
-                    out.push_str(&format!("    <{tag} id=\"{id}\" name=\"{name}\">\n{doc}    </{tag}>\n"));
+                    out.push_str(&format!(
+                        "    <{tag} id=\"{id}\" name=\"{name}\">\n{doc}    </{tag}>\n"
+                    ));
                 }
             }
             NodeType::ErrorEndEvent => {
-                out.push_str(&format!("    <endEvent id=\"{id}\" name=\"{name}\">\n{doc}"));
+                out.push_str(&format!(
+                    "    <endEvent id=\"{id}\" name=\"{name}\">\n{doc}"
+                ));
                 out.push_str(&format!(
                     "      <errorEventDefinition errorRef=\"{}\"/>\n    </endEvent>\n",
                     esc(&node.error_code)
                 ));
             }
             NodeType::UserTask => {
-                out.push_str(&format!("    <userTask id=\"{id}\" name=\"{name}\">\n{doc}"));
+                out.push_str(&format!(
+                    "    <userTask id=\"{id}\" name=\"{name}\">\n{doc}"
+                ));
                 out.push_str("      <extensionElements>\n");
                 let mut spec = serde_json::Map::new();
                 if let Some(a) = &node.approver {
@@ -935,7 +992,10 @@ pub fn write(def: &Definition) -> String {
                     spec.insert("collection".into(), node.approval.collection.clone().into());
                 }
                 if !node.approval.element_var.is_empty() {
-                    spec.insert("elementVar".into(), node.approval.element_var.clone().into());
+                    spec.insert(
+                        "elementVar".into(),
+                        node.approval.element_var.clone().into(),
+                    );
                 }
                 if let Some(t) = &node.timer {
                     spec.insert(
@@ -958,13 +1018,24 @@ pub fn write(def: &Definition) -> String {
                 out.push_str("      </extensionElements>\n    </userTask>\n");
             }
             NodeType::ScriptTask | NodeType::ServiceTask => {
-                let tag = if node.kind == NodeType::ScriptTask { "scriptTask" } else { "serviceTask" };
-                let (lang, scope) = node.script.as_ref().map_or((String::new(), String::new()), |s| {
-                    (
-                        s.lang.clone(),
-                        if s.scope == "local" { " flow:scope=\"local\"".to_owned() } else { String::new() },
-                    )
-                });
+                let tag = if node.kind == NodeType::ScriptTask {
+                    "scriptTask"
+                } else {
+                    "serviceTask"
+                };
+                let (lang, scope) =
+                    node.script
+                        .as_ref()
+                        .map_or((String::new(), String::new()), |s| {
+                            (
+                                s.lang.clone(),
+                                if s.scope == "local" {
+                                    " flow:scope=\"local\"".to_owned()
+                                } else {
+                                    String::new()
+                                },
+                            )
+                        });
                 out.push_str(&format!(
                     "    <{tag} id=\"{id}\" name=\"{name}\" scriptFormat=\"{}\"{scope}>\n{doc}",
                     esc(&lang)
@@ -986,33 +1057,53 @@ pub fn write(def: &Definition) -> String {
                     format!(" default=\"{}\"", esc(&node.default_edge))
                 };
                 if doc.is_empty() {
-                    out.push_str(&format!("    <{tag} id=\"{id}\" name=\"{name}\"{default}/>\n"));
+                    out.push_str(&format!(
+                        "    <{tag} id=\"{id}\" name=\"{name}\"{default}/>\n"
+                    ));
                 } else {
-                    out.push_str(&format!("    <{tag} id=\"{id}\" name=\"{name}\"{default}>\n{doc}    </{tag}>\n"));
+                    out.push_str(&format!(
+                        "    <{tag} id=\"{id}\" name=\"{name}\"{default}>\n{doc}    </{tag}>\n"
+                    ));
                 }
             }
             NodeType::IntermediateTimerEvent => {
-                let dur = node.timer.as_ref().map(|t| write_iso_duration(t.duration.std())).unwrap_or_default();
-                out.push_str(&format!("    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"));
+                let dur = node
+                    .timer
+                    .as_ref()
+                    .map(|t| write_iso_duration(t.duration.std()))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"
+                ));
                 out.push_str("      <timerEventDefinition>\n");
                 out.push_str(&format!("        <timeDuration>{dur}</timeDuration>\n"));
                 out.push_str("      </timerEventDefinition>\n    </intermediateCatchEvent>\n");
             }
             NodeType::IntermediateMessageEvent => {
-                out.push_str(&format!("    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"));
+                out.push_str(&format!(
+                    "    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"
+                ));
                 out.push_str(&format!(
                     "      <messageEventDefinition messageRef=\"{}\"/>\n    </intermediateCatchEvent>\n",
                     esc(&node.message)
                 ));
             }
             NodeType::BoundaryEvent => {
-                let cancel = if node.is_interrupting() { "true" } else { "false" };
+                let cancel = if node.is_interrupting() {
+                    "true"
+                } else {
+                    "false"
+                };
                 out.push_str(&format!(
                     "    <boundaryEvent id=\"{id}\" name=\"{name}\" attachedToRef=\"{}\" cancelActivity=\"{cancel}\">\n{doc}",
                     esc(&node.attached_to)
                 ));
                 if node.error_code.is_empty() {
-                    let dur = node.timer.as_ref().map(|t| write_iso_duration(t.duration.std())).unwrap_or_default();
+                    let dur = node
+                        .timer
+                        .as_ref()
+                        .map(|t| write_iso_duration(t.duration.std()))
+                        .unwrap_or_default();
                     out.push_str("      <timerEventDefinition>\n");
                     out.push_str(&format!("        <timeDuration>{dur}</timeDuration>\n"));
                     out.push_str("      </timerEventDefinition>\n");
@@ -1081,13 +1172,18 @@ fn harvest_source(source: &[u8]) -> (Option<String>, Option<String>) {
     if !src.contains("BPMNDiagram") {
         return (None, None);
     }
-    let tag = src.find("<definitions").or_else(|| src.find(":definitions")).and_then(|i| {
-        let start = src[..i].rfind('<')?;
-        let end = src[start..].find('>')? + start;
-        Some(src[start..=end].to_owned())
-    });
+    let tag = src
+        .find("<definitions")
+        .or_else(|| src.find(":definitions"))
+        .and_then(|i| {
+            let start = src[..i].rfind('<')?;
+            let end = src[start..].find('>')? + start;
+            Some(src[start..=end].to_owned())
+        });
     let start = src.find("BPMNDiagram").and_then(|i| src[..i].rfind('<'));
-    let end = src.find("</definitions").or_else(|| src.find("</bpmn:definitions"));
+    let end = src
+        .find("</definitions")
+        .or_else(|| src.find("</bpmn:definitions"));
     let di = match (start, end) {
         (Some(s), Some(e)) if e > s => Some(src[s..e].trim().to_owned()),
         _ => None,
@@ -1198,8 +1294,15 @@ mod tests {
       <sequenceFlow id="isf2" sourceRef="it" targetRef="se"/>
     </subProcess>"#,
         );
-        let xml = xml.replace(r#"sourceRef="s" targetRef="t""#, r#"sourceRef="s" targetRef="sp""#)
-            .replace(r#"sourceRef="t" targetRef="e""#, r#"sourceRef="sp" targetRef="e""#);
+        let xml = xml
+            .replace(
+                r#"sourceRef="s" targetRef="t""#,
+                r#"sourceRef="s" targetRef="sp""#,
+            )
+            .replace(
+                r#"sourceRef="t" targetRef="e""#,
+                r#"sourceRef="sp" targetRef="e""#,
+            );
         let def = parse(xml.as_bytes()).unwrap();
         assert!(def.nodes.contains_key("sp.it"));
         assert!(def.nodes.contains_key("ss") == false);

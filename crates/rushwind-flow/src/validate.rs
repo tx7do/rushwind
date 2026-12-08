@@ -41,7 +41,6 @@ pub fn validate_definition(def: &Definition) -> Result<()> {
             | NodeType::IntermediateTimerEvent
             | NodeType::BoundaryEvent
             | NodeType::IntermediateMessageEvent
-
             | NodeType::ExclusiveGateway
             | NodeType::ParallelGateway
             | NodeType::InclusiveGateway => {}
@@ -82,7 +81,10 @@ pub fn validate_definition(def: &Definition) -> Result<()> {
             | NodeType::ServiceTask
             | NodeType::CallActivity => {
                 if in_deg != 1 || out.len() != 1 {
-                    return Err(bad(format!("node {id} ({:?}) must have 1 in / 1 out", n.kind)));
+                    return Err(bad(format!(
+                        "node {id} ({:?}) must have 1 in / 1 out",
+                        n.kind
+                    )));
                 }
                 if matches!(n.kind, NodeType::ScriptTask | NodeType::ServiceTask)
                     && n.script.is_none()
@@ -97,7 +99,10 @@ pub fn validate_definition(def: &Definition) -> Result<()> {
                 if in_deg != 1 || out.len() != 1 {
                     return Err(bad(format!("timer event {id} must have 1 in / 1 out")));
                 }
-                let ok = n.timer.as_ref().is_some_and(|t| !t.duration.std().is_zero());
+                let ok = n
+                    .timer
+                    .as_ref()
+                    .is_some_and(|t| !t.duration.std().is_zero());
                 if !ok {
                     return Err(bad(format!("timer event {id} missing positive duration")));
                 }
@@ -123,7 +128,10 @@ pub fn validate_definition(def: &Definition) -> Result<()> {
                         n.attached_to
                     )));
                 };
-                let has_timer = n.timer.as_ref().is_some_and(|t| !t.duration.std().is_zero());
+                let has_timer = n
+                    .timer
+                    .as_ref()
+                    .is_some_and(|t| !t.duration.std().is_zero());
                 let has_error = !n.error_code.is_empty();
                 if has_error && attached.kind != NodeType::CallActivity {
                     return Err(bad(format!(
@@ -264,7 +272,10 @@ fn check_reachability(def: &Definition) -> Result<()> {
 
     let mut reverse: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in &def.edges {
-        reverse.entry(e.to.clone()).or_default().push(e.from.clone());
+        reverse
+            .entry(e.to.clone())
+            .or_default()
+            .push(e.from.clone());
     }
     let mut back: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = ends.iter().cloned().collect();

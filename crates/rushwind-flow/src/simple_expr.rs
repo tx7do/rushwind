@@ -175,7 +175,18 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
         }
         if matches!(
             c,
-            b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'!' | b'(' | b')' | b'[' | b']' | b','
+            b'<' | b'>'
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'%'
+                | b'!'
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b','
                 | b'.'
         ) {
             toks.push(Tok {

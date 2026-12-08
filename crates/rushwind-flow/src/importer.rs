@@ -74,14 +74,18 @@ impl FormatRegistry {
     /// Register an importer, replacing any same-format one.
     pub fn register_importer(&self, importer: Arc<dyn Importer>) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.importers.insert(importer.format().to_owned(), importer);
+            inner
+                .importers
+                .insert(importer.format().to_owned(), importer);
         }
     }
 
     /// Register an exporter, replacing any same-format one.
     pub fn register_exporter(&self, exporter: Arc<dyn Exporter>) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.exporters.insert(exporter.format().to_owned(), exporter);
+            inner
+                .exporters
+                .insert(exporter.format().to_owned(), exporter);
         }
     }
 
@@ -147,10 +151,8 @@ impl FormatRegistry {
             .inner
             .read()
             .map_err(|_| FlowError::Import("registry poisoned".into()))?;
-        inner
-            .exporters
-            .get(format)
-            .cloned()
-            .ok_or_else(|| FlowError::Import(format!("no exporter registered for format {format:?}")))
+        inner.exporters.get(format).cloned().ok_or_else(|| {
+            FlowError::Import(format!("no exporter registered for format {format:?}"))
+        })
     }
 }

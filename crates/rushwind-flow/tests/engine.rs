@@ -6,11 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rushwind_flow::error::FlowError;
-use rushwind_flow::model::{ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, NodeType, RejectMode, Strategy};
+use rushwind_flow::model::{
+    ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, NodeType, RejectMode, Strategy,
+};
 use rushwind_flow::runtime::{InstanceStatus, TaskStatus, TokenStatus, Vars};
 use rushwind_flow::spi::ResolveRequest;
-use rushwind_flow::{CompleteTaskRequest, DeployRequest, Engine, IdentityProvider, MemoryStore, Outcome, StartRequest};
 use rushwind_flow::WindJsonImporter;
+use rushwind_flow::{
+    CompleteTaskRequest, DeployRequest, Engine, IdentityProvider, MemoryStore, Outcome,
+    StartRequest,
+};
 
 const TENANT: &str = "t1";
 
@@ -174,9 +179,15 @@ fn countersign_waits_for_every_approver() {
     let (inst_id, tasks) = start(&rig, "cs");
     assert_eq!(tasks.len(), 2);
     approve(&rig, &tasks[0], "2");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Running);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Running
+    );
     approve(&rig, &tasks[1], "3");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 #[test]
@@ -185,7 +196,10 @@ fn any_of_advances_on_first_approval_and_cancels_the_rest() {
     deploy(&rig, "any", &two_approver("ANY"));
     let (inst_id, tasks) = start(&rig, "any");
     approve(&rig, &tasks[0], "2");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
     let sibling = task(&rig, &tasks[1]);
     assert_eq!(sibling.status, TaskStatus::Cancelled);
 }
@@ -196,7 +210,10 @@ fn countersign_rejects_terminate_the_instance() {
     deploy(&rig, "cs", &two_approver("ALL"));
     let (inst_id, tasks) = start(&rig, "cs");
     reject(&rig, &tasks[0], "2");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Rejected);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Rejected
+    );
     let sibling = task(&rig, &tasks[1]);
     assert_eq!(sibling.status, TaskStatus::Cancelled);
 }
@@ -219,7 +236,10 @@ fn reject_mode_stay_parks_the_instance() {
     );
     let (inst_id, tasks) = start(&rig, "stay");
     reject(&rig, &tasks[0], "2");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Running);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Running
+    );
     assert_eq!(task(&rig, &tasks[0]).status, TaskStatus::Rejected);
 }
 
@@ -261,7 +281,10 @@ fn guarded_branch_is_taken() {
     let pending = rig.engine.list_pending_tasks(TENANT, "6").unwrap();
     assert_eq!(pending.len(), 1);
     approve(&rig, &pending[0].id, "6");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 #[test]
@@ -270,7 +293,10 @@ fn default_branch_is_taken_when_nothing_matches() {
     deploy(&rig, "branch", BRANCH);
     let (inst_id, tasks) = start_with_days(&rig, 1);
     approve(&rig, &tasks[0], "1");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 #[test]
@@ -299,9 +325,15 @@ fn parallel_fork_joins_before_continuing() {
             .unwrap()
     };
     approve(&rig, &by("4"), "4");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Running);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Running
+    );
     approve(&rig, &by("5"), "5");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 // ============================================================
@@ -324,7 +356,10 @@ fn due_task_auto_approves() {
     let later = chrono::Utc::now() + chrono::Duration::hours(2);
     let due = rig.engine.check_due_tasks(later).unwrap();
     assert_eq!(due.len(), 1);
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 #[test]
@@ -392,7 +427,10 @@ fn sequential_multi_instance_runs_approvers_one_by_one() {
     let next = rig.engine.list_pending_tasks(TENANT, "3").unwrap();
     assert_eq!(next.len(), 1);
     approve(&rig, &next[0].id, "3");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 // ============================================================
@@ -405,7 +443,11 @@ impl IdentityProvider for Delegating {
         Ok(vec!["leader".into()])
     }
     fn resolve_delegate(&self, _t: &str, uid: &str) -> rushwind_flow::Result<String> {
-        Ok(if uid == "leader" { "backup".into() } else { uid.into() })
+        Ok(if uid == "leader" {
+            "backup".into()
+        } else {
+            uid.into()
+        })
     }
     fn resolve_groups_for_user(&self, _t: &str, _u: &str) -> rushwind_flow::Result<Vec<String>> {
         Ok(vec!["grp".into()])
@@ -443,7 +485,9 @@ fn delegation_redirects_the_task() {
         .unwrap();
     let t = engine.list_instance_tasks(&tasks[0].clone()).unwrap();
     let _ = t;
-    let inst = engine.list_instances_by_status(TENANT, InstanceStatus::Running).unwrap();
+    let inst = engine
+        .list_instances_by_status(TENANT, InstanceStatus::Running)
+        .unwrap();
     let task = engine.list_instance_tasks(&inst[0].id).unwrap();
     assert_eq!(task[0].assignee, "backup");
 }
@@ -521,7 +565,10 @@ fn starter_withdraws() {
     deploy(&rig, "linear", LINEAR);
     let (inst_id, _) = start(&rig, "linear");
     rig.engine.withdraw(&inst_id, "1").unwrap();
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Withdrawn);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Withdrawn
+    );
 }
 
 #[test]
@@ -560,7 +607,9 @@ fn return_to_rewinds_to_an_ancestor() {
     let (_, tasks) = start(&rig, "two");
     approve(&rig, &tasks[0], "2");
     let second = rig.engine.list_pending_tasks(TENANT, "3").unwrap();
-    rig.engine.return_to(&second[0].id, "3", "t1", "redo").unwrap();
+    rig.engine
+        .return_to(&second[0].id, "3", "t1", "redo")
+        .unwrap();
     assert_eq!(rig.engine.list_pending_tasks(TENANT, "2").unwrap().len(), 1);
 }
 
@@ -592,7 +641,10 @@ fn subprocess_approval_resumes_the_parent() {
     let (inst_id, _) = start(&rig, "parent");
     let child = rig.engine.list_pending_tasks(TENANT, "7").unwrap();
     approve(&rig, &child[0].id, "7");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 #[test]
@@ -619,7 +671,10 @@ fn subprocess_rejection_rejects_the_parent() {
     let (inst_id, _) = start(&rig, "parent");
     let child = rig.engine.list_pending_tasks(TENANT, "7").unwrap();
     reject(&rig, &child[0].id, "7");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Rejected);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Rejected
+    );
 }
 
 #[test]
@@ -649,7 +704,10 @@ fn error_boundary_catches_the_subprocess_error() {
     let fix = rig.engine.list_pending_tasks(TENANT, "8").unwrap();
     assert_eq!(fix.len(), 1);
     approve(&rig, &fix[0].id, "8");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
 }
 
 // ============================================================
@@ -669,10 +727,22 @@ fn message_releases_a_waiting_token() {
   "edges":[{"from":"s","to":"m"},{"from":"m","to":"e"}]}"#,
     );
     let (inst_id, _) = start(&rig, "msg");
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Running);
-    assert!(rig.engine.send_message(&inst_id, "go", &Vars::new()).unwrap());
-    assert_eq!(rig.engine.get_instance(&inst_id).unwrap().status, InstanceStatus::Approved);
-    assert!(!rig.engine.send_message(&inst_id, "go", &Vars::new()).unwrap());
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Running
+    );
+    assert!(rig
+        .engine
+        .send_message(&inst_id, "go", &Vars::new())
+        .unwrap());
+    assert_eq!(
+        rig.engine.get_instance(&inst_id).unwrap().status,
+        InstanceStatus::Approved
+    );
+    assert!(!rig
+        .engine
+        .send_message(&inst_id, "go", &Vars::new())
+        .unwrap());
 }
 
 #[test]
@@ -803,4 +873,4 @@ fn helper_approval_spec_defaults() {
     };
     let _ = ApproverSpec::default();
     let _ = TokenStatus::Running;
-    }
+}

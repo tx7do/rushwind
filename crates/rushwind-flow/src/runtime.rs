@@ -88,7 +88,9 @@ impl Outcome {
         match s.trim().to_ascii_uppercase().as_str() {
             "APPROVE" => Ok(Outcome::Approve),
             "REJECT" => Ok(Outcome::Reject),
-            other => Err(crate::FlowError::InvalidState(format!("unknown outcome {other:?}"))),
+            other => Err(crate::FlowError::InvalidState(format!(
+                "unknown outcome {other:?}"
+            ))),
         }
     }
 
@@ -479,7 +481,10 @@ mod tests {
             assert_eq!(parse_humantime(text).unwrap(), StdDuration::from_secs(secs));
         }
         assert_eq!(humantime_string(StdDuration::from_secs(5400)), "1h30m");
-        assert_eq!(parse_humantime("500ms").unwrap(), StdDuration::from_millis(500));
+        assert_eq!(
+            parse_humantime("500ms").unwrap(),
+            StdDuration::from_millis(500)
+        );
         assert!(parse_humantime("12x").is_err());
     }
 
@@ -489,7 +494,10 @@ mod tests {
         assert_eq!(d.std(), StdDuration::from_secs(7200));
         let d: Duration = serde_json::from_str("90").unwrap();
         assert_eq!(d.std(), StdDuration::from_secs(90));
-        assert_eq!(serde_json::to_string(&Duration(StdDuration::from_secs(7200))).unwrap(), "\"2h\"");
+        assert_eq!(
+            serde_json::to_string(&Duration(StdDuration::from_secs(7200))).unwrap(),
+            "\"2h\""
+        );
     }
 
     #[test]

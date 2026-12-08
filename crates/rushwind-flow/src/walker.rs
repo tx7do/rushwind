@@ -9,7 +9,10 @@ use chrono::Utc;
 use crate::engine::Engine;
 use crate::error::{FlowError, Result};
 use crate::model::{ApproverKind, ApproverRule, Definition, Edge, Node, NodeType};
-use crate::runtime::{Event, EventType, HistoryEvent, Instance, InstanceStatus, Task, TaskStatus, Token, TokenStatus, Vars};
+use crate::runtime::{
+    Event, EventType, HistoryEvent, Instance, InstanceStatus, Task, TaskStatus, Token, TokenStatus,
+    Vars,
+};
 
 /// Engine-reserved token-local key prefix; never enters the eval environment.
 pub(crate) const RESERVED_PREFIX: &str = "flow:";
@@ -44,14 +47,18 @@ fn join_expected_key(node_id: &str) -> String {
 
 impl Engine {
     /// Advance `tk` until it blocks or the instance terminates.
-    pub(crate) fn run_token(&self, inst: &mut Instance, tk: &mut Token, def: &Definition) -> Result<()> {
+    pub(crate) fn run_token(
+        &self,
+        inst: &mut Instance,
+        tk: &mut Token,
+        def: &Definition,
+    ) -> Result<()> {
         let max_steps = self.max_steps();
         for _ in 0..max_steps {
-            let node = def
-                .nodes
-                .get(&tk.node_id)
-                .cloned()
-                .ok_or_else(|| err(format!("token {} at unknown node {:?}", tk.id, tk.node_id)))?;
+            let node =
+                def.nodes.get(&tk.node_id).cloned().ok_or_else(|| {
+                    err(format!("token {} at unknown node {:?}", tk.id, tk.node_id))
+                })?;
 
             match node.kind {
                 NodeType::StartEvent => {
@@ -60,7 +67,11 @@ impl Engine {
                         return Err(err(format!("start {} has no out edge", tk.node_id)));
                     };
                     if out.len() != 1 {
-                        return Err(err(format!("start {} has {} out edges", tk.node_id, out.len())));
+                        return Err(err(format!(
+                            "start {} has {} out edges",
+                            tk.node_id,
+                            out.len()
+                        )));
                     }
                     self.move_token(inst, tk, edge)?;
                 }
@@ -71,7 +82,10 @@ impl Engine {
                     self.exec_script_task(inst, tk, &node)?;
                     let out = def.out_edges(&tk.node_id);
                     if out.len() != 1 {
-                        return Err(err(format!("script task {} must have 1 out edge", tk.node_id)));
+                        return Err(err(format!(
+                            "script task {} must have 1 out edge",
+                            tk.node_id
+                        )));
                     }
                     let edge = out[0].clone();
                     self.move_token(inst, tk, &edge)?;
@@ -88,13 +102,25 @@ impl Engine {
                 }
                 NodeType::IntermediateTimerEvent => {
                     let now = self.now();
-                    let due = now + node.timer.as_ref().map_or_else(chrono::Duration::zero, |t| {
-                        chrono::Duration::from_std(t.duration.std()).unwrap_or_else(|_| chrono::Duration::zero())
-                    });
+                    let due = now
+                        + node
+                            .timer
+                            .as_ref()
+                            .map_or_else(chrono::Duration::zero, |t| {
+                                chrono::Duration::from_std(t.duration.std())
+                                    .unwrap_or_else(|_| chrono::Duration::zero())
+                            });
                     tk.status = TokenStatus::Waiting;
                     tk.due_at = Some(due);
                     self.store.tokens().update(tk)?;
-                    self.history(inst, EventType::TokenMoved, "", "", "", [("dueAt".to_owned(), due.timestamp().into())]);
+                    self.history(
+                        inst,
+                        EventType::TokenMoved,
+                        "",
+                        "",
+                        "",
+                        [("dueAt".to_owned(), due.timestamp().into())],
+                    );
                     return Ok(());
                 }
                 NodeType::IntermediateMessageEvent => {
@@ -111,7 +137,12 @@ impl Engine {
                     return Ok(());
                 }
                 NodeType::CallActivity => return self.start_subprocess(inst, tk, &node),
-                other => return Err(err(format!("node {} unsupported type {other:?}", tk.node_id))),
+                other => {
+                    return Err(err(format!(
+                        "node {} unsupported type {other:?}",
+                        tk.node_id
+                    )))
+                }
             }
         }
         Err(err(format!(
@@ -139,7 +170,10 @@ impl Engine {
         tk.status = TokenStatus::Ended;
         self.store.tokens().update(tk)?;
         let tokens = self.store.tokens().list_by_instance(&inst.id)?;
-        if tokens.iter().any(|t| t.id != tk.id && t.status != TokenStatus::Ended) {
+        if tokens
+            .iter()
+            .any(|t| t.id != tk.id && t.status != TokenStatus::Ended)
+        {
             return Ok(());
         }
         let now = self.now();
@@ -160,7 +194,13 @@ impl Engine {
         Ok(())
     }
 
-    fn arrive_at_user_task(&self, inst: &mut Instance, tk: &mut Token, node: &Node, def: &Definition) -> Result<()> {
+    fn arrive_at_user_task(
+        &self,
+        inst: &mut Instance,
+        tk: &mut Token,
+        node: &Node,
+        def: &Definition,
+    ) -> Result<()> {
         let (assignees, groups) = if node.approval.collection.is_empty() {
             self.resolve_approvers(inst, tk, node)?
         } else {
@@ -291,7 +331,14 @@ impl Engine {
         if !groups.is_empty() {
             payload.insert("candidateGroups".into(), groups.join(",").into());
         }
-        self.history(inst, EventType::TaskCreated, &node.id, &task.id, "", payload);
+        self.history(
+            inst,
+            EventType::TaskCreated,
+            &node.id,
+            &task.id,
+            "",
+            payload,
+        );
 
         let mut ev = Event::new(EventType::TaskCreated, &inst.tenant_id, &inst.id, now);
         ev.token_id.clone_from(&tk.id);
@@ -303,8 +350,15 @@ impl Engine {
         Ok(())
     }
 
-    fn eval_collection(&self, inst: &Instance, tk: &Token, expression: &str) -> Result<Vec<String>> {
-        let value = self.evaluator().eval_any(expression, &merged_env(inst, tk))?;
+    fn eval_collection(
+        &self,
+        inst: &Instance,
+        tk: &Token,
+        expression: &str,
+    ) -> Result<Vec<String>> {
+        let value = self
+            .evaluator()
+            .eval_any(expression, &merged_env(inst, tk))?;
         let serde_json::Value::Array(items) = value else {
             return Err(FlowError::Expression(format!(
                 "collection {expression:?} must evaluate to an array, got {value:?}"
@@ -326,7 +380,12 @@ impl Engine {
 
     /// Resolve task approvers: de-duplicated, order-preserving, delegation on
     /// top. `GROUP` rules come back separately (they make unclaimed tasks).
-    fn resolve_approvers(&self, inst: &Instance, tk: &Token, node: &Node) -> Result<(Vec<String>, Vec<String>)> {
+    fn resolve_approvers(
+        &self,
+        inst: &Instance,
+        tk: &Token,
+        node: &Node,
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let Some(spec) = &node.approver else {
             return Err(FlowError::InvalidDefinition(format!(
                 "node {} has no approver rules",
@@ -352,7 +411,10 @@ impl Engine {
             }
             if matches!(
                 rule.kind,
-                ApproverKind::Leader | ApproverKind::Position | ApproverKind::Role | ApproverKind::Expr
+                ApproverKind::Leader
+                    | ApproverKind::Position
+                    | ApproverKind::Role
+                    | ApproverKind::Expr
             ) {
                 need_dynamic = true;
             }
@@ -360,15 +422,17 @@ impl Engine {
         }
 
         let mut ids: Vec<String> = match self.identity() {
-            Some(identity) if !user_rules.is_empty() => identity.resolve_approvers(&crate::spi::ResolveRequest {
-                tenant_id: inst.tenant_id.clone(),
-                instance_id: inst.id.clone(),
-                definition_id: inst.definition_key.clone(),
-                node_id: node.id.clone(),
-                starter_id: inst.starter_id.clone(),
-                instance_vars: merged_env(inst, tk),
-                rules: user_rules,
-            })?,
+            Some(identity) if !user_rules.is_empty() => {
+                identity.resolve_approvers(&crate::spi::ResolveRequest {
+                    tenant_id: inst.tenant_id.clone(),
+                    instance_id: inst.id.clone(),
+                    definition_id: inst.definition_key.clone(),
+                    node_id: node.id.clone(),
+                    starter_id: inst.starter_id.clone(),
+                    instance_vars: merged_env(inst, tk),
+                    rules: user_rules,
+                })?
+            }
             _ if !need_dynamic => {
                 let mut seen: Vec<String> = Vec::new();
                 for rule in &user_rules {
@@ -402,7 +466,9 @@ impl Engine {
             for uid in &mut ids {
                 match identity.resolve_delegate(&inst.tenant_id, uid) {
                     Ok(delegate) => uid.clone_from(&delegate),
-                    Err(e) => self.log(&format!("flow: resolve delegation for {uid} failed: {e} (keep original)")),
+                    Err(e) => self.log(&format!(
+                        "flow: resolve delegation for {uid} failed: {e} (keep original)"
+                    )),
                 }
             }
         }
@@ -411,13 +477,22 @@ impl Engine {
 
     fn exec_script_task(&self, inst: &mut Instance, tk: &mut Token, node: &Node) -> Result<()> {
         let Some(script) = &node.script else {
-            return Err(FlowError::InvalidDefinition(format!("script task {} has no script", node.id)));
+            return Err(FlowError::InvalidDefinition(format!(
+                "script task {} has no script",
+                node.id
+            )));
         };
         if script.code.is_empty() {
-            return Err(FlowError::InvalidDefinition(format!("script task {} has no script", node.id)));
+            return Err(FlowError::InvalidDefinition(format!(
+                "script task {} has no script",
+                node.id
+            )));
         }
         let Some(runner) = self.scripts() else {
-            return Err(FlowError::NotConfigured(format!("ScriptRunner is nil (node {})", node.id)));
+            return Err(FlowError::NotConfigured(format!(
+                "ScriptRunner is nil (node {})",
+                node.id
+            )));
         };
         let result = match runner.run(script, &merged_env(inst, tk)) {
             Ok(v) => v,
@@ -455,7 +530,13 @@ impl Engine {
         Ok(())
     }
 
-    fn select_exclusive(&self, inst: &Instance, tk: &Token, def: &Definition, node: &Node) -> Result<Edge> {
+    fn select_exclusive(
+        &self,
+        inst: &Instance,
+        tk: &Token,
+        def: &Definition,
+        node: &Node,
+    ) -> Result<Edge> {
         let env = merged_env(inst, tk);
         let mut default_edge: Option<Edge> = None;
         for edge in def.out_edges(&node.id) {
@@ -463,12 +544,15 @@ impl Engine {
                 default_edge = Some(edge.clone());
                 continue;
             }
-            let ok = self.evaluator().eval_bool(&edge.condition, &env).map_err(|e| {
-                FlowError::Expression(format!(
-                    "gateway {} edge {}: {e} (fail-closed)",
-                    node.id, edge.id
-                ))
-            })?;
+            let ok = self
+                .evaluator()
+                .eval_bool(&edge.condition, &env)
+                .map_err(|e| {
+                    FlowError::Expression(format!(
+                        "gateway {} edge {}: {e} (fail-closed)",
+                        node.id, edge.id
+                    ))
+                })?;
             if ok {
                 self.history(
                     inst,
@@ -498,7 +582,13 @@ impl Engine {
         Ok(edge)
     }
 
-    fn walk_gateway(&self, inst: &mut Instance, tk: &mut Token, def: &Definition, node: &Node) -> Result<()> {
+    fn walk_gateway(
+        &self,
+        inst: &mut Instance,
+        tk: &mut Token,
+        def: &Definition,
+        node: &Node,
+    ) -> Result<()> {
         let in_deg = def.in_degree(&node.id);
         let out = def.out_edges(&node.id);
 
@@ -560,12 +650,15 @@ impl Engine {
                         }
                         continue;
                     }
-                    let ok = self.evaluator().eval_bool(&edge.condition, &env).map_err(|e| {
-                        FlowError::Expression(format!(
-                            "inclusive gateway {} edge {}: {e}",
-                            node.id, edge.id
-                        ))
-                    })?;
+                    let ok = self
+                        .evaluator()
+                        .eval_bool(&edge.condition, &env)
+                        .map_err(|e| {
+                            FlowError::Expression(format!(
+                                "inclusive gateway {} edge {}: {e}",
+                                node.id, edge.id
+                            ))
+                        })?;
                     if ok {
                         chosen.push((*edge).clone());
                     }
@@ -711,7 +804,11 @@ fn find_join_node(def: &Definition, fork: &Node) -> Option<String> {
             let kind = def.nodes.get(&id).map(|n| n.kind);
             if matches!(
                 kind,
-                Some(NodeType::ParallelGateway | NodeType::InclusiveGateway | NodeType::ExclusiveGateway)
+                Some(
+                    NodeType::ParallelGateway
+                        | NodeType::InclusiveGateway
+                        | NodeType::ExclusiveGateway
+                )
             ) {
                 return Some(id);
             }
@@ -722,4 +819,3 @@ fn find_join_node(def: &Definition, fork: &Node) -> Option<String> {
     }
     None
 }
-

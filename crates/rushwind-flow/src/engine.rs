@@ -16,8 +16,12 @@ use chrono::{DateTime, Utc};
 use crate::error::{FlowError, Result};
 use crate::importer::{Detector, Exporter, FormatRegistry, Importer};
 use crate::model::{Definition, Edge, Node, NodeType, RejectMode, Strategy};
-use crate::runtime::{Event, EventType, Instance, InstanceStatus, Outcome, Task, TaskStatus, Token, TokenStatus, Vars};
-use crate::spi::{ExpressionEvaluator, IdentityProvider, ListenerSlot, Logger, ScriptRunner, Store};
+use crate::runtime::{
+    Event, EventType, Instance, InstanceStatus, Outcome, Task, TaskStatus, Token, TokenStatus, Vars,
+};
+use crate::spi::{
+    ExpressionEvaluator, IdentityProvider, ListenerSlot, Logger, ScriptRunner, Store,
+};
 use crate::validate::{reachable_from, validate_definition};
 use crate::walker::{mi_done_key, mi_sequence_key};
 
@@ -186,7 +190,11 @@ impl Engine {
         def.created_at = self.now();
 
         validate_definition(&def)?;
-        def.version = self.store.definitions().max_version(&req.tenant_id, &req.key)? + 1;
+        def.version = self
+            .store
+            .definitions()
+            .max_version(&req.tenant_id, &req.key)?
+            + 1;
         self.store.definitions().save(&def)?;
         self.log(&format!(
             "flow: deployed definition {} v{} ({}, {} nodes/{} edges)",
@@ -213,7 +221,13 @@ impl Engine {
     /// # Errors
     ///
     /// [`FlowError::Import`] when no exporter matches.
-    pub fn export_definition(&self, tenant_id: &str, key: &str, version: i32, format: &str) -> Result<Vec<u8>> {
+    pub fn export_definition(
+        &self,
+        tenant_id: &str,
+        key: &str,
+        version: i32,
+        format: &str,
+    ) -> Result<Vec<u8>> {
         let def = self.get_definition(tenant_id, key, version)?;
         self.exporters.resolve_export(format)?.export(&def)
     }
@@ -228,9 +242,15 @@ impl Engine {
     ///
     /// [`FlowError::NotFound`] for an unknown definition, plus any walk error.
     pub fn start(&self, req: StartRequest) -> Result<(Instance, Vec<String>)> {
-        let def = self.store.definitions().get(&req.tenant_id, &req.key, req.version)?;
+        let def = self
+            .store
+            .definitions()
+            .get(&req.tenant_id, &req.key, req.version)?;
         if def.version == 0 && req.version > 0 {
-            return Err(FlowError::NotFound(format!("definition {} v{}", req.key, req.version)));
+            return Err(FlowError::NotFound(format!(
+                "definition {} v{}",
+                req.key, req.version
+            )));
         }
 
         let now = self.now();
@@ -286,10 +306,11 @@ impl Engine {
             .map(|t| t.id)
             .collect();
         created.sort_by_key(|id| {
-            self.store
-                .tasks()
-                .get(id)
-                .map_or(0, |t| t.id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0))
+            self.store.tasks().get(id).map_or(0, |t| {
+                t.id.trim_start_matches(|c: char| !c.is_ascii_digit())
+                    .parse()
+                    .unwrap_or(0)
+            })
         });
         if let Ok(fresh) = self.store.instances().get(&inst.id) {
             inst = fresh;
@@ -373,7 +394,14 @@ impl Engine {
                 inst.variables.insert(k.clone(), v.clone());
             }
             self.store.instances().update(&inst)?;
-            self.history(&inst, EventType::VariableChanged, "", "", "", variables.clone());
+            self.history(
+                &inst,
+                EventType::VariableChanged,
+                "",
+                "",
+                "",
+                variables.clone(),
+            );
         }
 
         let mut tk = self.store.tokens().get(&task.token_id)?;
@@ -389,7 +417,9 @@ impl Engine {
         // the sequence is exhausted.
         if outcome == Outcome::Approve {
             if let Some(node) = def.nodes.get(&task.node_id) {
-                if node.approval.sequential && self.create_next_sequential_task(&inst, &mut tk, &task, node)? {
+                if node.approval.sequential
+                    && self.create_next_sequential_task(&inst, &mut tk, &task, node)?
+                {
                     return Ok(());
                 }
             }
@@ -441,10 +471,18 @@ impl Engine {
     /// # Errors
     ///
     /// [`FlowError::InvalidState`] when the task or instance is not live.
-    pub fn add_task_approvers(&self, task_id: &str, actor_id: &str, user_ids: &[String]) -> Result<Vec<Task>> {
+    pub fn add_task_approvers(
+        &self,
+        task_id: &str,
+        actor_id: &str,
+        user_ids: &[String],
+    ) -> Result<Vec<Task>> {
         let task = self.store.tasks().get(task_id)?;
         if task.status != TaskStatus::Pending {
-            return Err(FlowError::InvalidState(format!("task {} not pending", task.id)));
+            return Err(FlowError::InvalidState(format!(
+                "task {} not pending",
+                task.id
+            )));
         }
         if user_ids.is_empty() {
             return Err(FlowError::InvalidState("empty approvers".into()));
@@ -464,7 +502,9 @@ impl Engine {
             for uid in &mut resolved {
                 match identity.resolve_delegate(&inst.tenant_id, uid) {
                     Ok(delegate) => uid.clone_from(&delegate),
-                    Err(e) => self.log(&format!("flow: resolve delegation for {uid} failed: {e} (keep original)")),
+                    Err(e) => self.log(&format!(
+                        "flow: resolve delegation for {uid} failed: {e} (keep original)"
+                    )),
                 }
             }
         }
@@ -539,10 +579,19 @@ impl Engine {
     ///
     /// [`FlowError::InvalidState`] when the target is not an ancestor user
     /// task or more than one branch is in flight.
-    pub fn return_to(&self, task_id: &str, actor_id: &str, target_node_id: &str, comment: &str) -> Result<()> {
+    pub fn return_to(
+        &self,
+        task_id: &str,
+        actor_id: &str,
+        target_node_id: &str,
+        comment: &str,
+    ) -> Result<()> {
         let task = self.store.tasks().get(task_id)?;
         if task.status != TaskStatus::Pending {
-            return Err(FlowError::InvalidState(format!("task {} not pending", task.id)));
+            return Err(FlowError::InvalidState(format!(
+                "task {} not pending",
+                task.id
+            )));
         }
         let mut inst = self.store.instances().get(&task.instance_id)?;
         if !inst.status.is_live() {
@@ -571,7 +620,10 @@ impl Engine {
         }
 
         let tokens = self.store.tokens().list_by_instance(&inst.id)?;
-        let live = tokens.iter().filter(|t| t.status != TokenStatus::Ended).count();
+        let live = tokens
+            .iter()
+            .filter(|t| t.status != TokenStatus::Ended)
+            .count();
         if live > 1 {
             return Err(FlowError::InvalidState(format!(
                 "return-to unsupported with {live} live tokens (parallel in flight)"
@@ -605,7 +657,12 @@ impl Engine {
                 ("comment".to_owned(), comment.into()),
             ],
         );
-        let mut ev = Event::new(EventType::InstanceReturned, &inst.tenant_id, &inst.id, self.now());
+        let mut ev = Event::new(
+            EventType::InstanceReturned,
+            &inst.tenant_id,
+            &inst.id,
+            self.now(),
+        );
         ev.node_id = target_node_id.to_owned();
         ev.actor_id = actor_id.to_owned();
         ev.vars = inst.variables.clone();
@@ -635,10 +692,15 @@ impl Engine {
     pub fn forward_task(&self, task_id: &str, actor_id: &str, to_user_id: &str) -> Result<()> {
         let mut task = self.store.tasks().get(task_id)?;
         if task.status != TaskStatus::Pending {
-            return Err(FlowError::InvalidState(format!("task {} not pending", task.id)));
+            return Err(FlowError::InvalidState(format!(
+                "task {} not pending",
+                task.id
+            )));
         }
         if !actor_id.is_empty() && actor_id != task.assignee {
-            return Err(FlowError::Forbidden(format!("actor {actor_id:?} is not assignee")));
+            return Err(FlowError::Forbidden(format!(
+                "actor {actor_id:?} is not assignee"
+            )));
         }
         if to_user_id.is_empty() || to_user_id == task.assignee {
             return Err(FlowError::InvalidState("invalid forward target".into()));
@@ -666,7 +728,10 @@ impl Engine {
     pub fn claim_task(&self, task_id: &str, user_id: &str) -> Result<()> {
         let mut task = self.store.tasks().get(task_id)?;
         if task.status != TaskStatus::Pending {
-            return Err(FlowError::InvalidState(format!("task {} not pending", task.id)));
+            return Err(FlowError::InvalidState(format!(
+                "task {} not pending",
+                task.id
+            )));
         }
         if !task.assignee.is_empty() {
             return Err(FlowError::InvalidState(format!(
@@ -703,7 +768,12 @@ impl Engine {
             user_id,
             [("action".to_owned(), "claim".into())],
         );
-        let mut ev = Event::new(EventType::TaskClaimed, &inst.tenant_id, &inst.id, self.now());
+        let mut ev = Event::new(
+            EventType::TaskClaimed,
+            &inst.tenant_id,
+            &inst.id,
+            self.now(),
+        );
         ev.task_id.clone_from(&task.id);
         ev.node_id.clone_from(&task.node_id);
         ev.actor_id = user_id.to_owned();
@@ -721,7 +791,10 @@ impl Engine {
     pub fn unclaim_task(&self, task_id: &str, actor_id: &str) -> Result<()> {
         let mut task = self.store.tasks().get(task_id)?;
         if task.status != TaskStatus::Pending {
-            return Err(FlowError::InvalidState(format!("task {} not pending", task.id)));
+            return Err(FlowError::InvalidState(format!(
+                "task {} not pending",
+                task.id
+            )));
         }
         if task.assignee.is_empty() || task.candidate_groups.is_empty() {
             return Err(FlowError::InvalidState(format!(
@@ -746,7 +819,12 @@ impl Engine {
             actor_id,
             [("action".to_owned(), "unclaim".into())],
         );
-        let mut ev = Event::new(EventType::TaskClaimed, &inst.tenant_id, &inst.id, self.now());
+        let mut ev = Event::new(
+            EventType::TaskClaimed,
+            &inst.tenant_id,
+            &inst.id,
+            self.now(),
+        );
         ev.task_id.clone_from(&task.id);
         ev.node_id.clone_from(&task.node_id);
         ev.actor_id = actor_id.to_owned();
@@ -760,7 +838,11 @@ impl Engine {
     /// # Errors
     ///
     /// Any store failure.
-    pub fn list_instances_by_status(&self, tenant_id: &str, status: InstanceStatus) -> Result<Vec<Instance>> {
+    pub fn list_instances_by_status(
+        &self,
+        tenant_id: &str,
+        status: InstanceStatus,
+    ) -> Result<Vec<Instance>> {
         Ok(self
             .store
             .instances()
@@ -783,7 +865,9 @@ impl Engine {
         if groups.is_empty() {
             return Ok(Vec::new());
         }
-        self.store.tasks().list_unclaimed_by_groups(tenant_id, &groups)
+        self.store
+            .tasks()
+            .list_unclaimed_by_groups(tenant_id, &groups)
     }
 
     /// The starter withdraws. Only the starter may (finer checks are the
@@ -849,7 +933,9 @@ impl Engine {
     ///
     /// Any store failure.
     pub fn list_pending_tasks(&self, tenant_id: &str, assignee: &str) -> Result<Vec<Task>> {
-        self.store.tasks().list_pending_by_assignee(tenant_id, assignee)
+        self.store
+            .tasks()
+            .list_pending_by_assignee(tenant_id, assignee)
     }
 
     /// An instance's history.
@@ -989,7 +1075,12 @@ impl Engine {
     /// # Errors
     ///
     /// Any store failure, or a failing walk after release.
-    pub fn send_message(&self, instance_id: &str, message_name: &str, payload: &Vars) -> Result<bool> {
+    pub fn send_message(
+        &self,
+        instance_id: &str,
+        message_name: &str,
+        payload: &Vars,
+    ) -> Result<bool> {
         let mut inst = self.store.instances().get(instance_id)?;
         if !inst.status.is_live() {
             return Ok(false);
@@ -1010,7 +1101,14 @@ impl Engine {
                     inst.variables.insert(k.clone(), v.clone());
                 }
                 self.store.instances().update(&inst)?;
-                self.history(&inst, EventType::VariableChanged, "", "", "", payload.clone());
+                self.history(
+                    &inst,
+                    EventType::VariableChanged,
+                    "",
+                    "",
+                    "",
+                    payload.clone(),
+                );
             }
             self.history(
                 &inst,
@@ -1020,7 +1118,12 @@ impl Engine {
                 "",
                 [("message".to_owned(), message_name.into())],
             );
-            let mut ev = Event::new(EventType::MessageReceived, &inst.tenant_id, &inst.id, self.now());
+            let mut ev = Event::new(
+                EventType::MessageReceived,
+                &inst.tenant_id,
+                &inst.id,
+                self.now(),
+            );
             ev.node_id.clone_from(&tk.node_id);
             ev.vars = inst.variables.clone();
             self.fire(&ev);
@@ -1045,9 +1148,11 @@ impl Engine {
     // ===================== internals =====================
 
     pub(crate) fn definition_of(&self, inst: &Instance) -> Result<Definition> {
-        self.store
-            .definitions()
-            .get(&inst.tenant_id, &inst.definition_key, inst.definition_version)
+        self.store.definitions().get(
+            &inst.tenant_id,
+            &inst.definition_key,
+            inst.definition_version,
+        )
     }
 
     pub(crate) fn reject_instance(&self, inst: &mut Instance, actor_id: &str) -> Result<()> {
@@ -1059,7 +1164,12 @@ impl Engine {
         self.terminate_instance(inst, InstanceStatus::Aborted, SYSTEM_ACTOR_SYSTEM)
     }
 
-    fn terminate_instance(&self, inst: &mut Instance, status: InstanceStatus, actor_id: &str) -> Result<()> {
+    fn terminate_instance(
+        &self,
+        inst: &mut Instance,
+        status: InstanceStatus,
+        actor_id: &str,
+    ) -> Result<()> {
         for t in self.store.tasks().list_by_instance(&inst.id)? {
             if t.status == TaskStatus::Pending {
                 let mut t = t;
@@ -1097,7 +1207,11 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn resume_parent_on_child_end(&self, child: &Instance, status: InstanceStatus) -> Result<()> {
+    pub(crate) fn resume_parent_on_child_end(
+        &self,
+        child: &Instance,
+        status: InstanceStatus,
+    ) -> Result<()> {
         let mut parent = self.store.instances().get(&child.parent_instance_id)?;
         if !parent.status.is_live() {
             return Ok(());
@@ -1269,7 +1383,13 @@ impl Engine {
 
     /// Spawn the next approver of a sequential multi-instance node. Returns
     /// whether one was created (`false` = sequence exhausted).
-    fn create_next_sequential_task(&self, inst: &Instance, tk: &mut Token, task: &Task, node: &Node) -> Result<bool> {
+    fn create_next_sequential_task(
+        &self,
+        inst: &Instance,
+        tk: &mut Token,
+        task: &Task,
+        node: &Node,
+    ) -> Result<bool> {
         let seq = tk
             .locals
             .get(&mi_sequence_key(&task.node_id))
@@ -1322,7 +1442,12 @@ impl Engine {
         Ok(true)
     }
 
-    fn cancel_boundary_timers(&self, inst: &Instance, node_id: &str, def: &Definition) -> Result<()> {
+    fn cancel_boundary_timers(
+        &self,
+        inst: &Instance,
+        node_id: &str,
+        def: &Definition,
+    ) -> Result<()> {
         for tk in self.store.tokens().list_by_instance(&inst.id)? {
             if tk.status != TokenStatus::Waiting {
                 continue;

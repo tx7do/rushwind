@@ -9,7 +9,10 @@ use serde::Deserialize;
 
 use crate::error::{FlowError, Result};
 use crate::importer::Importer;
-use crate::model::{ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, Definition, Edge, Node, NodeType, RejectMode, Strategy};
+use crate::model::{
+    ApprovalSpec, ApproverKind, ApproverRule, ApproverSpec, Definition, Edge, Node, NodeType,
+    RejectMode, Strategy,
+};
 
 /// The registered format tag.
 pub const FORMAT: &str = "wind-json-v2";
@@ -448,7 +451,10 @@ mod tests {
         assert_eq!(def.nodes.len(), 4);
         assert_eq!(def.nodes["t1"].approval.strategy, Strategy::Any);
         assert!(def.edges[2].is_default);
-        assert_eq!(def.nodes["t1"].approver.as_ref().unwrap().rules[0].value, "9");
+        assert_eq!(
+            def.nodes["t1"].approver.as_ref().unwrap().rules[0].value,
+            "9"
+        );
     }
 
     #[test]
@@ -457,7 +463,15 @@ mod tests {
         let def = parse(data.as_bytes()).unwrap();
         assert!(def.nodes.contains_key("__legacy_start"));
         assert!(def.nodes.contains_key("__legacy_end"));
-        assert_eq!(def.nodes["__legacy_node_0"].approver.as_ref().unwrap().rules[0].kind, ApproverKind::Leader);
+        assert_eq!(
+            def.nodes["__legacy_node_0"]
+                .approver
+                .as_ref()
+                .unwrap()
+                .rules[0]
+                .kind,
+            ApproverKind::Leader
+        );
         // start -> n0 -> n1 -> end
         assert_eq!(def.edges.len(), 3);
     }
