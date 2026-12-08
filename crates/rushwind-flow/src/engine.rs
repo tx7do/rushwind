@@ -9,6 +9,7 @@
 //! Every external dependency is a [`spi`](crate::spi) trait; the core itself
 //! has none.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -174,6 +175,8 @@ impl Engine {
     ///
     /// [`FlowError::Import`] when no importer matches,
     /// [`FlowError::InvalidDefinition`] when validation fails.
+    // By value: callers hand over an owned request and the engine consumes it.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn deploy(&self, req: DeployRequest) -> Result<Definition> {
         if req.key.is_empty() {
             return Err(FlowError::InvalidDefinition("deploy requires key".into()));
@@ -185,7 +188,7 @@ impl Engine {
             def.name.clone_from(&req.name);
         }
         def.tenant_id.clone_from(&req.tenant_id);
-        def.format = importer.format().to_owned();
+        importer.format().clone_into(&mut def.format);
         def.source.clone_from(&req.data);
         def.created_at = self.now();
 
@@ -325,6 +328,8 @@ impl Engine {
     ///
     /// [`FlowError::InvalidState`] when the task is not pending,
     /// [`FlowError::Forbidden`] when `actor_id` is not the assignee.
+    // By value, as above.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn complete_task(&self, req: CompleteTaskRequest) -> Result<()> {
         let task = self.store.tasks().get(&req.task_id)?;
         if task.status != TaskStatus::Pending {
@@ -374,7 +379,7 @@ impl Engine {
         let mut task = task.clone();
         task.status = outcome.task_status();
         task.outcome = Some(outcome);
-        task.comment = comment.to_owned();
+        comment.clone_into(&mut task.comment);
         task.ended_at = Some(now);
         self.store.tasks().update(&task)?;
         self.history(
@@ -564,7 +569,7 @@ impl Engine {
             let mut ev = Event::new(EventType::TaskApproverAdded, &inst.tenant_id, &inst.id, now);
             ev.task_id.clone_from(&nt.id);
             ev.node_id.clone_from(&task.node_id);
-            ev.actor_id = actor_id.to_owned();
+            actor_id.clone_into(&mut ev.actor_id);
             ev.vars = inst.variables.clone();
             self.fire(&ev);
             created.push(nt);
@@ -663,8 +668,8 @@ impl Engine {
             &inst.id,
             self.now(),
         );
-        ev.node_id = target_node_id.to_owned();
-        ev.actor_id = actor_id.to_owned();
+        target_node_id.clone_into(&mut ev.node_id);
+        actor_id.clone_into(&mut ev.actor_id);
         ev.vars = inst.variables.clone();
         self.fire(&ev);
 
@@ -706,7 +711,7 @@ impl Engine {
             return Err(FlowError::InvalidState("invalid forward target".into()));
         }
         let inst = self.store.instances().get(&task.instance_id)?;
-        task.assignee = to_user_id.to_owned();
+        to_user_id.clone_into(&mut task.assignee);
         self.store.tasks().update(&task)?;
         self.history(
             &inst,
@@ -758,7 +763,7 @@ impl Engine {
             )));
         }
         let inst = self.store.instances().get(&task.instance_id)?;
-        task.assignee = user_id.to_owned();
+        user_id.clone_into(&mut task.assignee);
         self.store.tasks().update(&task)?;
         self.history(
             &inst,
@@ -776,7 +781,7 @@ impl Engine {
         );
         ev.task_id.clone_from(&task.id);
         ev.node_id.clone_from(&task.node_id);
-        ev.actor_id = user_id.to_owned();
+        user_id.clone_into(&mut ev.actor_id);
         ev.vars = inst.variables.clone();
         self.fire(&ev);
         Ok(())
@@ -827,7 +832,7 @@ impl Engine {
         );
         ev.task_id.clone_from(&task.id);
         ev.node_id.clone_from(&task.node_id);
-        ev.actor_id = actor_id.to_owned();
+        actor_id.clone_into(&mut ev.actor_id);
         ev.vars = inst.variables.clone();
         self.fire(&ev);
         Ok(())
@@ -1194,7 +1199,7 @@ impl Engine {
         self.history(inst, EventType::ProcessEnded, "", "", actor_id, payload);
         let mut ev = Event::new(EventType::ProcessEnded, &inst.tenant_id, &inst.id, now);
         ev.status = Some(status);
-        ev.actor_id = actor_id.to_owned();
+        actor_id.clone_into(&mut ev.actor_id);
         ev.vars = inst.variables.clone();
         self.fire(&ev);
 
@@ -1569,9 +1574,9 @@ fn uuid_lite() -> String {
         h.write_u64(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as u64),
+                .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
         );
-        out.push_str(&format!("{:016x}", h.finish()));
+        let _ = write!(out, "{:016x}", h.finish());
     }
     out.truncate(24);
     out

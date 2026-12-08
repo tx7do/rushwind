@@ -92,7 +92,7 @@ impl FormatRegistry {
     /// Set the format used when none is given and sniffing yields nothing.
     pub fn set_default(&self, format: &str) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.default_format = format.to_owned();
+            format.clone_into(&mut inner.default_format);
         }
     }
 

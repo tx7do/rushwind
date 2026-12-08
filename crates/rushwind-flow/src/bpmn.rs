@@ -13,6 +13,7 @@
 //! ones, no namespaces beyond "ignore the prefix".
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use crate::error::{FlowError, Result};
 use crate::importer::{Exporter, Importer};
@@ -123,6 +124,7 @@ fn unescape(s: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_xml(data: &[u8]) -> Result<Elem> {
     let text = std::str::from_utf8(data)
         .map_err(|e| FlowError::Import(format!("bpmn xml is not utf-8: {e}")))?;
@@ -358,13 +360,13 @@ pub fn write_iso_duration(d: std::time::Duration) -> String {
     let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
     let mut out = String::from("PT");
     if h > 0 {
-        out.push_str(&format!("{h}H"));
+        let _ = write!(out, "{h}H");
     }
     if m > 0 || (h == 0 && s == 0) {
-        out.push_str(&format!("{m}M"));
+        let _ = write!(out, "{m}M");
     }
     if s > 0 || (h == 0 && m == 0) {
-        out.push_str(&format!("{s}S"));
+        let _ = write!(out, "{s}S");
     }
     out
 }
@@ -403,6 +405,7 @@ fn invalid(message: impl Into<String>) -> FlowError {
 ///
 /// [`FlowError::Import`] on malformed XML, [`FlowError::InvalidDefinition`]
 /// on a structurally unusable document.
+#[allow(clippy::too_many_lines)]
 pub fn parse(data: &[u8]) -> Result<Definition> {
     let root = parse_xml(data)?;
     if root.name != "definitions" {
@@ -460,13 +463,13 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
             .child("documentation")
             .map_or(String::new(), |d| d.inner_text().trim().to_owned());
         if let Some(err) = s.child("errorEventDefinition") {
-            node.error_code = err.attr("errorRef").trim().to_owned();
+            err.attr("errorRef").trim().clone_into(&mut node.error_code);
         }
         insert(&mut def, node)?;
     }
 
     for t in process.kids("userTask") {
-        let node = build_user_task(t)?;
+        let node = build_user_task(t);
         insert(&mut def, node)?;
     }
 
@@ -502,7 +505,7 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
         if let Some(timer) = ev.child("timerEventDefinition") {
             let dur = timer
                 .child("timeDuration")
-                .map(|d| d.inner_text())
+                .map(Elem::inner_text)
                 .unwrap_or_default();
             if dur.trim().is_empty() {
                 return Err(invalid(format!(
@@ -518,7 +521,7 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
             });
         } else if let Some(msg) = ev.child("messageEventDefinition") {
             node.kind = NodeType::IntermediateMessageEvent;
-            node.message = msg.attr("messageRef").trim().to_owned();
+            msg.attr("messageRef").trim().clone_into(&mut node.message);
             if node.message.is_empty() {
                 return Err(invalid(format!(
                     "intermediateCatchEvent {} missing messageRef",
@@ -543,14 +546,14 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
         let cancel = be.attr("cancelActivity");
         node.interrupting = Some(cancel.is_empty() || cancel.eq_ignore_ascii_case("true"));
         if let Some(err) = be.child("errorEventDefinition") {
-            node.error_code = err.attr("errorRef").trim().to_owned();
+            err.attr("errorRef").trim().clone_into(&mut node.error_code);
             insert(&mut def, node)?;
             continue;
         }
         let dur = be
             .child("timerEventDefinition")
             .and_then(|t| t.child("timeDuration"))
-            .map(|d| d.inner_text())
+            .map(Elem::inner_text)
             .unwrap_or_default();
         if dur.trim().is_empty() {
             return Err(invalid(format!(
@@ -637,7 +640,7 @@ fn insert(def: &mut Definition, node: Node) -> Result<()> {
     Ok(())
 }
 
-fn build_user_task(t: &Elem) -> Result<Node> {
+fn build_user_task(t: &Elem) -> Node {
     let mut node = Node::empty(t.attr("id"), t.attr("name"), NodeType::UserTask);
     node.documentation = t
         .child("documentation")
@@ -682,7 +685,7 @@ fn build_user_task(t: &Elem) -> Result<Node> {
             });
         }
     }
-    Ok(node)
+    node
 }
 
 fn parse_ext(e: Option<&Elem>) -> ExtSpec {
@@ -768,6 +771,7 @@ fn humantime(s: &str) -> Result<std::time::Duration> {
 /// v1 constraint (SES): exactly one plain start and one plain end inside; the
 /// outer flows are rewired to the inner entry/exit. Error ends, boundary events
 /// on the subprocess itself and multi-instance subprocesses are rejected.
+#[allow(clippy::too_many_lines)]
 fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
     let id = sp.attr("id");
     if id.trim().is_empty() {
@@ -839,7 +843,7 @@ fn flatten_subprocess(def: &mut Definition, sp: &Elem) -> Result<()> {
     }
 
     for t in sp.kids("userTask") {
-        let mut node = build_user_task(t)?;
+        let mut node = build_user_task(t);
         node.id = format!("{prefix}{}", node.id);
         insert(def, node)?;
     }
@@ -908,32 +912,33 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Render a definition as BPMN XML. A source that carried BPMNDiagram data gets
+/// Render a definition as BPMN XML. A source that carried `BPMNDiagram` data gets
 /// its `definitions` tag and diagram block written back, so bpmn-js round-trips
 /// visually intact.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn write(def: &Definition) -> String {
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let (defs_tag, di) = harvest_source(&def.source);
-    match defs_tag {
-        Some(tag) => out.push_str(&tag),
-        None => {
-            out.push_str(
-                "<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:flow=\"",
-            );
-            out.push_str(NS_FLOW);
-            out.push_str("\" targetNamespace=\"");
-            out.push_str(NS_FLOW);
-            out.push_str("\">");
-        }
+    if let Some(tag) = defs_tag {
+        out.push_str(&tag);
+    } else {
+        out.push_str(
+            "<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:flow=\"",
+        );
+        out.push_str(NS_FLOW);
+        out.push_str("\" targetNamespace=\"");
+        out.push_str(NS_FLOW);
+        out.push_str("\">");
     }
     out.push('\n');
-    out.push_str(&format!(
-        "  <process id=\"{}\" name=\"{}\" isExecutable=\"true\">\n",
+    let _ = writeln!(
+        out,
+        "  <process id=\"{}\" name=\"{}\" isExecutable=\"true\">",
         esc(&def.key),
         esc(&def.name)
-    ));
+    );
 
     for node in def.nodes.values() {
         let doc = if node.documentation.is_empty() {
@@ -954,26 +959,24 @@ pub fn write(def: &Definition) -> String {
                     "endEvent"
                 };
                 if doc.is_empty() {
-                    out.push_str(&format!("    <{tag} id=\"{id}\" name=\"{name}\"/>\n"));
+                    let _ = writeln!(out, "    <{tag} id=\"{id}\" name=\"{name}\"/>");
                 } else {
-                    out.push_str(&format!(
+                    let _ = write!(
+                        out,
                         "    <{tag} id=\"{id}\" name=\"{name}\">\n{doc}    </{tag}>\n"
-                    ));
+                    );
                 }
             }
             NodeType::ErrorEndEvent => {
-                out.push_str(&format!(
-                    "    <endEvent id=\"{id}\" name=\"{name}\">\n{doc}"
-                ));
-                out.push_str(&format!(
+                let _ = write!(out, "    <endEvent id=\"{id}\" name=\"{name}\">\n{doc}");
+                let _ = write!(
+                    out,
                     "      <errorEventDefinition errorRef=\"{}\"/>\n    </endEvent>\n",
                     esc(&node.error_code)
-                ));
+                );
             }
             NodeType::UserTask => {
-                out.push_str(&format!(
-                    "    <userTask id=\"{id}\" name=\"{name}\">\n{doc}"
-                ));
+                let _ = write!(out, "    <userTask id=\"{id}\" name=\"{name}\">\n{doc}");
                 out.push_str("      <extensionElements>\n");
                 let mut spec = serde_json::Map::new();
                 if let Some(a) = &node.approver {
@@ -1011,10 +1014,11 @@ pub fn write(def: &Definition) -> String {
                         spec.insert("action".into(), action.into());
                     }
                 }
-                out.push_str(&format!(
-                    "        <flow:assignees>{}</flow:assignees>\n",
+                let _ = writeln!(
+                    out,
+                    "        <flow:assignees>{}</flow:assignees>",
                     serde_json::Value::Object(spec)
-                ));
+                );
                 out.push_str("      </extensionElements>\n    </userTask>\n");
             }
             NodeType::ScriptTask | NodeType::ServiceTask => {
@@ -1036,14 +1040,15 @@ pub fn write(def: &Definition) -> String {
                                 },
                             )
                         });
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "    <{tag} id=\"{id}\" name=\"{name}\" scriptFormat=\"{}\"{scope}>\n{doc}",
                     esc(&lang)
-                ));
+                );
                 if let Some(s) = &node.script {
-                    out.push_str(&format!("      <script><![CDATA[{}]]></script>\n", s.code));
+                    let _ = writeln!(out, "      <script><![CDATA[{}]]></script>", s.code);
                 }
-                out.push_str(&format!("    </{tag}>\n"));
+                let _ = writeln!(out, "    </{tag}>");
             }
             NodeType::ExclusiveGateway | NodeType::ParallelGateway | NodeType::InclusiveGateway => {
                 let tag = match node.kind {
@@ -1057,13 +1062,12 @@ pub fn write(def: &Definition) -> String {
                     format!(" default=\"{}\"", esc(&node.default_edge))
                 };
                 if doc.is_empty() {
-                    out.push_str(&format!(
-                        "    <{tag} id=\"{id}\" name=\"{name}\"{default}/>\n"
-                    ));
+                    let _ = writeln!(out, "    <{tag} id=\"{id}\" name=\"{name}\"{default}/>");
                 } else {
-                    out.push_str(&format!(
+                    let _ = write!(
+                        out,
                         "    <{tag} id=\"{id}\" name=\"{name}\"{default}>\n{doc}    </{tag}>\n"
-                    ));
+                    );
                 }
             }
             NodeType::IntermediateTimerEvent => {
@@ -1072,21 +1076,23 @@ pub fn write(def: &Definition) -> String {
                     .as_ref()
                     .map(|t| write_iso_duration(t.duration.std()))
                     .unwrap_or_default();
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"
-                ));
+                );
                 out.push_str("      <timerEventDefinition>\n");
-                out.push_str(&format!("        <timeDuration>{dur}</timeDuration>\n"));
+                let _ = writeln!(out, "        <timeDuration>{dur}</timeDuration>");
                 out.push_str("      </timerEventDefinition>\n    </intermediateCatchEvent>\n");
             }
             NodeType::IntermediateMessageEvent => {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "    <intermediateCatchEvent id=\"{id}\" name=\"{name}\">\n{doc}"
-                ));
-                out.push_str(&format!(
+                );
+                let _ = write!(out,
                     "      <messageEventDefinition messageRef=\"{}\"/>\n    </intermediateCatchEvent>\n",
                     esc(&node.message)
-                ));
+                );
             }
             NodeType::BoundaryEvent => {
                 let cancel = if node.is_interrupting() {
@@ -1094,10 +1100,10 @@ pub fn write(def: &Definition) -> String {
                 } else {
                     "false"
                 };
-                out.push_str(&format!(
+                let _ = write!(out,
                     "    <boundaryEvent id=\"{id}\" name=\"{name}\" attachedToRef=\"{}\" cancelActivity=\"{cancel}\">\n{doc}",
                     esc(&node.attached_to)
-                ));
+                );
                 if node.error_code.is_empty() {
                     let dur = node
                         .timer
@@ -1105,13 +1111,14 @@ pub fn write(def: &Definition) -> String {
                         .map(|t| write_iso_duration(t.duration.std()))
                         .unwrap_or_default();
                     out.push_str("      <timerEventDefinition>\n");
-                    out.push_str(&format!("        <timeDuration>{dur}</timeDuration>\n"));
+                    let _ = writeln!(out, "        <timeDuration>{dur}</timeDuration>");
                     out.push_str("      </timerEventDefinition>\n");
                 } else {
-                    out.push_str(&format!(
-                        "      <errorEventDefinition errorRef=\"{}\"/>\n",
+                    let _ = writeln!(
+                        out,
+                        "      <errorEventDefinition errorRef=\"{}\"/>",
                         esc(&node.error_code)
-                    ));
+                    );
                 }
                 out.push_str("    </boundaryEvent>\n");
             }
@@ -1122,15 +1129,16 @@ pub fn write(def: &Definition) -> String {
                     node.subprocess_key.clone()
                 };
                 if doc.is_empty() {
-                    out.push_str(&format!(
-                        "    <callActivity id=\"{id}\" name=\"{name}\" calledElement=\"{}\"/>\n",
+                    let _ = writeln!(
+                        out,
+                        "    <callActivity id=\"{id}\" name=\"{name}\" calledElement=\"{}\"/>",
                         esc(&reference)
-                    ));
+                    );
                 } else {
-                    out.push_str(&format!(
+                    let _ = write!(out,
                         "    <callActivity id=\"{id}\" name=\"{name}\" calledElement=\"{}\">\n{doc}    </callActivity>\n",
                         esc(&reference)
-                    ));
+                    );
                 }
             }
         }
@@ -1139,18 +1147,19 @@ pub fn write(def: &Definition) -> String {
     for e in &def.edges {
         let (id, name) = (esc(&e.id), esc(&e.name));
         if e.condition.is_empty() {
-            out.push_str(&format!(
-                "    <sequenceFlow id=\"{id}\" name=\"{name}\" sourceRef=\"{}\" targetRef=\"{}\"/>\n",
+            let _ =
+                writeln!(out,
+                "    <sequenceFlow id=\"{id}\" name=\"{name}\" sourceRef=\"{}\" targetRef=\"{}\"/>",
                 esc(&e.from),
                 esc(&e.to)
-            ));
+            );
         } else {
-            out.push_str(&format!(
-                "    <sequenceFlow id=\"{id}\" name=\"{name}\" sourceRef=\"{}\" targetRef=\"{}\"><conditionExpression xsi:type=\"tFormalExpression\">${{{}}}</conditionExpression></sequenceFlow>\n",
+            let _ = writeln!(out,
+                "    <sequenceFlow id=\"{id}\" name=\"{name}\" sourceRef=\"{}\" targetRef=\"{}\"><conditionExpression xsi:type=\"tFormalExpression\">${{{}}}</conditionExpression></sequenceFlow>",
                 esc(&e.from),
                 esc(&e.to),
                 esc(&e.condition)
-            ));
+            );
         }
     }
 
@@ -1164,7 +1173,7 @@ pub fn write(def: &Definition) -> String {
     out
 }
 
-/// Recover the original `definitions` open tag and the BPMNDiagram block.
+/// Recover the original `definitions` open tag and the `BPMNDiagram` block.
 fn harvest_source(source: &[u8]) -> (Option<String>, Option<String>) {
     let Ok(src) = std::str::from_utf8(source) else {
         return (None, None);
@@ -1305,7 +1314,7 @@ mod tests {
             );
         let def = parse(xml.as_bytes()).unwrap();
         assert!(def.nodes.contains_key("sp.it"));
-        assert!(def.nodes.contains_key("ss") == false);
+        assert!(!def.nodes.contains_key("ss"));
         assert_eq!(def.edges[0].to, "sp.it");
         assert_eq!(def.edges[1].from, "sp.it");
     }

@@ -90,6 +90,7 @@ struct Tok {
     pos: usize,
 }
 
+#[allow(clippy::too_many_lines)]
 fn tokenize(src: &str) -> Result<Vec<Tok>> {
     let bytes = src.as_bytes();
     let n = bytes.len();
@@ -551,6 +552,7 @@ fn value_equal(l: &Value, r: &Value) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| value_equal(x, y))
         }
         _ => match (to_number(l), to_number(r)) {
+            #[allow(clippy::float_cmp)]
             (Some(a), Some(b)) => a == b,
             _ => false,
         },

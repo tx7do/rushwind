@@ -6,6 +6,7 @@
 //! scoping (its [`locals`](Token::locals) never touch the business variables).
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
@@ -407,13 +408,13 @@ pub fn humantime_string(d: StdDuration) -> String {
     let (m, s) = (rem / 60, rem % 60);
     let mut out = String::new();
     if h > 0 {
-        out.push_str(&format!("{h}h"));
+        let _ = write!(out, "{h}h");
     }
     if m > 0 {
-        out.push_str(&format!("{m}m"));
+        let _ = write!(out, "{m}m");
     }
     if s > 0 {
-        out.push_str(&format!("{s}s"));
+        let _ = write!(out, "{s}s");
     }
     out
 }

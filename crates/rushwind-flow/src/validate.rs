@@ -20,6 +20,7 @@ fn bad(message: impl Into<String>) -> FlowError {
 /// # Errors
 ///
 /// [`FlowError::InvalidDefinition`] naming the first rule that failed.
+#[allow(clippy::too_many_lines)]
 pub fn validate_definition(def: &Definition) -> Result<()> {
     if def.nodes.is_empty() {
         return Err(bad("no nodes"));

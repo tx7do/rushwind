@@ -137,9 +137,11 @@ impl Engine {
                     return Ok(());
                 }
                 NodeType::CallActivity => return self.start_subprocess(inst, tk, &node),
-                other => {
+                // A boundary event never carries a token of its own; it fires
+                // from the attached node.
+                NodeType::BoundaryEvent => {
                     return Err(err(format!(
-                        "node {} unsupported type {other:?}",
+                        "node {} is a boundary event with its own token",
                         tk.node_id
                     )))
                 }
@@ -344,7 +346,7 @@ impl Engine {
         ev.token_id.clone_from(&tk.id);
         ev.task_id.clone_from(&task.id);
         ev.node_id.clone_from(&node.id);
-        ev.actor_id = task.assignee.clone();
+        task.assignee.clone_into(&mut ev.actor_id);
         ev.vars = inst.variables.clone();
         self.fire(&ev);
         Ok(())
@@ -582,6 +584,7 @@ impl Engine {
         Ok(edge)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn walk_gateway(
         &self,
         inst: &mut Instance,
@@ -599,7 +602,7 @@ impl Engine {
                     .variables
                     .get(&join_expected_key(&node.id))
                     .and_then(serde_json::Value::as_f64)
-                    .map_or(0.0, |v| v);
+                    .unwrap_or_default();
                 if expected < 1.0 {
                     in_deg
                 } else {

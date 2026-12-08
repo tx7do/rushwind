@@ -126,12 +126,13 @@ pub fn parse(data: &[u8]) -> Result<Definition> {
     }
     if let Ok(legacy) = serde_json::from_slice::<Vec<NodeJson>>(data) {
         if !legacy.is_empty() {
-            return from_legacy(&legacy);
+            return Ok(from_legacy(&legacy));
         }
     }
     Err(bad("invalid node config json"))
 }
 
+#[allow(clippy::too_many_lines)]
 fn from_graph(g: &GraphJson) -> Result<Definition> {
     let mut def = Definition {
         key: String::new(),
@@ -275,7 +276,8 @@ fn from_graph(g: &GraphJson) -> Result<Definition> {
     Ok(def)
 }
 
-fn from_legacy(nodes: &[NodeJson]) -> Result<Definition> {
+#[allow(clippy::too_many_lines)]
+fn from_legacy(nodes: &[NodeJson]) -> Definition {
     let mut def = Definition {
         key: String::new(),
         name: String::new(),
@@ -386,7 +388,7 @@ fn from_legacy(nodes: &[NodeJson]) -> Result<Definition> {
         condition: String::new(),
         is_default: false,
     });
-    Ok(def)
+    def
 }
 
 fn approver_rule(a: &ApproverJson) -> Option<ApproverRule> {
