@@ -87,3 +87,133 @@ pub fn error_response(err: StatusError) -> Response {
         format!("{{\"code\":{code},\"reason\":{reason},\"message\":{message},\"metadata\":{{}}}}");
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+
+    use super::*;
+
+    async fn render(err: StatusError) -> (StatusCode, String, String) {
+        let response = error_response(err);
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, content_type, String::from_utf8(bytes.to_vec()).expect("utf8"))
+    }
+
+    #[test]
+    fn in_range_statuses_survive_the_constructor() {
+        assert_eq!(StatusError::new(404, "NOT_FOUND", "x").status, 404);
+        assert_eq!(StatusError::new(100, "CONTINUE", "x").status, 100);
+        assert_eq!(StatusError::new(599, "ODD", "x").status, 599);
+    }
+
+    #[test]
+    fn out_of_range_statuses_clamp_to_500() {
+        assert_eq!(StatusError::new(0, "R", "x").status, 500);
+        assert_eq!(StatusError::new(99, "R", "x").status, 500);
+        assert_eq!(StatusError::new(600, "R", "x").status, 500);
+        assert_eq!(StatusError::new(-1, "R", "x").status, 500);
+    }
+
+    #[test]
+    fn the_unknown_shape_is_500_with_an_empty_reason() {
+        let err = internal_error("boom");
+        assert_eq!(err.status, 500);
+        assert!(err.reason.is_empty());
+        assert_eq!(err.message, "boom");
+    }
+
+    #[test]
+    fn the_codec_shape_is_400_codec() {
+        let err = codec_error("bad body");
+        assert_eq!(err.status, 400);
+        assert_eq!(err.reason, "CODEC");
+    }
+
+    #[test]
+    fn display_names_every_field() {
+        let rendered = StatusError::new(418, "TEAPOT", "short and stout").to_string();
+        assert_eq!(
+            rendered,
+            "status error: code = 418 reason = TEAPOT message = short and stout"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_envelope_carries_the_numeric_code_and_the_fixed_trailer() {
+        let (status, content_type, body) =
+            render(StatusError::new(404, "NOT_FOUND", "no such user")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(content_type, "application/json");
+        assert_eq!(
+            body,
+            r#"{"code":404,"reason":"NOT_FOUND","message":"no such user","metadata":{}}"#
+        );
+    }
+
+    /// The regression the assembly smoke test caught: the code must be the
+    /// bare number, never `StatusCode`'s `500 Internal Server Error` text.
+    #[tokio::test]
+    async fn the_code_is_never_the_status_line_text() {
+        let (_, _, body) = render(internal_error("boom")).await;
+        assert!(body.starts_with(r#"{"code":500,"#), "{body}");
+        assert!(!body.contains("Internal Server Error"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn strings_are_json_escaped() {
+        let (_, _, body) = render(StatusError::new(400, "CODEC", "a \"b\"\n\\c")).await;
+        assert!(body.contains(r#""message":"a \"b\"\n\\c""#), "{body}");
+        // The rendered body must still parse as JSON.
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
+        assert_eq!(parsed["message"], "a \"b\"\n\\c");
+    }
+
+    #[tokio::test]
+    async fn non_ascii_text_is_left_as_utf8() {
+        let (_, _, body) = render(StatusError::new(400, "CODEC", "用户名")).await;
+        assert!(body.contains("用户名"), "{body}");
+    }
+
+    /// A struct-built (unclamped) out-of-range code: `700` still fits a
+    /// `u16`, so the status line and the envelope both carry it verbatim.
+    #[tokio::test]
+    async fn an_unclamped_out_of_range_status_renders_verbatim() {
+        let (status, _, body) = render(StatusError {
+            status: 700,
+            reason: "WEIRD",
+            message: String::new(),
+        })
+        .await;
+        assert_eq!(status.as_u16(), 700);
+        assert!(body.contains(r#""code":700"#), "{body}");
+    }
+
+    /// A code outside `u16` (only reachable through the raw struct field)
+    /// falls back to 500.
+    #[tokio::test]
+    async fn an_impossible_status_falls_back_to_500() {
+        let (status, _, _) = render(StatusError {
+            status: 70_000,
+            reason: "HUGE",
+            message: String::new(),
+        })
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn an_empty_body_still_renders() {
+        let response = error_response(StatusError::new(400, "CODEC", ""));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}

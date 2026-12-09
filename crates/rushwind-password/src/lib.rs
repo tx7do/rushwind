@@ -138,3 +138,30 @@ pub trait PasswordHasher: Send + Sync {
     /// dispatches on the stored hash itself, not on this id.
     fn algorithm(&self) -> &'static str;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_variant_renders_its_text() {
+        assert_eq!(
+            PasswordError::Hash("boom".into()).to_string(),
+            "password hashing failed: boom"
+        );
+        assert_eq!(
+            PasswordError::InvalidHash("garbage".into()).to_string(),
+            "stored value is not a valid hash: garbage"
+        );
+        assert_eq!(
+            PasswordError::InvalidParams("m=1".into()).to_string(),
+            "invalid cost parameters: m=1"
+        );
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(PasswordError::InvalidHash("x".into()));
+        assert!(boxed.to_string().contains("x"));
+    }
+}

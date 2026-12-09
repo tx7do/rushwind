@@ -74,3 +74,34 @@ impl std::error::Error for FlowError {}
 
 /// Shorthand for a result carrying a [`FlowError`].
 pub type Result<T> = std::result::Result<T, FlowError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_variant_has_its_own_stable_kind() {
+        let cases = [
+            (FlowError::NotFound("m".into()), "not_found"),
+            (FlowError::InvalidDefinition("m".into()), "invalid_definition"),
+            (FlowError::InvalidState("m".into()), "invalid_state"),
+            (FlowError::Forbidden("m".into()), "forbidden"),
+            (FlowError::NotConfigured("m".into()), "not_configured"),
+            (FlowError::Expression("m".into()), "expression"),
+            (FlowError::Script("m".into()), "script"),
+            (FlowError::Store("m".into()), "store"),
+            (FlowError::Import("m".into()), "import"),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.message(), "m");
+            assert_eq!(error.to_string(), format!("flow: {kind}: m"));
+        }
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(FlowError::NotFound("t1".into()));
+        assert!(boxed.to_string().contains("t1"));
+    }
+}

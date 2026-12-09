@@ -332,3 +332,149 @@ impl Definition {
         self.nodes.get(id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, kind: NodeType) -> Node {
+        Node {
+            id: id.into(),
+            name: String::new(),
+            kind,
+            approver: None,
+            approval: ApprovalSpec::default(),
+            timer: None,
+            script: None,
+            subprocess_key: String::new(),
+            subprocess_version: 0,
+            default_edge: String::new(),
+            attached_to: String::new(),
+            interrupting: None,
+            error_code: String::new(),
+            message: String::new(),
+            documentation: String::new(),
+        }
+    }
+
+    fn edge(id: &str, from: &str, to: &str) -> Edge {
+        Edge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            name: String::new(),
+            condition: String::new(),
+            is_default: false,
+        }
+    }
+
+    fn definition() -> Definition {
+        Definition {
+            key: "k".into(),
+            name: "n".into(),
+            version: 1,
+            tenant_id: "t".into(),
+            format: "wind-json-v2".into(),
+            source: Vec::new(),
+            created_at: Utc::now(),
+            nodes: [
+                ("s".to_owned(), node("s", NodeType::StartEvent)),
+                ("a".to_owned(), node("a", NodeType::UserTask)),
+                ("b".to_owned(), node("b", NodeType::UserTask)),
+                ("e".to_owned(), node("e", NodeType::EndEvent)),
+            ]
+            .into_iter()
+            .collect(),
+            edges: vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "a", "e"),
+            ],
+        }
+    }
+
+    #[test]
+    fn wait_states_are_the_blocking_node_types() {
+        for kind in [
+            NodeType::UserTask,
+            NodeType::IntermediateTimerEvent,
+            NodeType::IntermediateMessageEvent,
+            NodeType::CallActivity,
+            NodeType::BoundaryEvent,
+        ] {
+            assert!(kind.is_wait_state(), "{kind:?}");
+        }
+        for kind in [
+            NodeType::StartEvent,
+            NodeType::EndEvent,
+            NodeType::ErrorEndEvent,
+            NodeType::ScriptTask,
+            NodeType::ServiceTask,
+            NodeType::ExclusiveGateway,
+            NodeType::ParallelGateway,
+            NodeType::InclusiveGateway,
+        ] {
+            assert!(!kind.is_wait_state(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_boundary_event_interrupts_by_default() {
+        assert!(node("b", NodeType::BoundaryEvent).is_interrupting());
+        let mut non_interrupting = node("b", NodeType::BoundaryEvent);
+        non_interrupting.interrupting = Some(false);
+        assert!(!non_interrupting.is_interrupting());
+    }
+
+    #[test]
+    fn degrees_count_the_definition_edges() {
+        let def = definition();
+        assert_eq!(def.in_degree("s"), 0);
+        assert_eq!(def.in_degree("a"), 1);
+        assert_eq!(def.in_degree("e"), 1);
+        assert_eq!(def.in_degree("ghost"), 0);
+    }
+
+    #[test]
+    fn out_edges_keep_definition_order() {
+        let def = definition();
+        let out: Vec<&str> = def.out_edges("a").iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(out, vec!["e2", "e3"]);
+        assert!(def.out_edges("e").is_empty());
+    }
+
+    #[test]
+    fn lookups_return_the_matching_item_or_none() {
+        let def = definition();
+        assert_eq!(def.edge("e2").map(|e| e.to.as_str()), Some("b"));
+        assert!(def.edge("nope").is_none());
+        assert_eq!(def.node("a").map(|n| n.kind), Some(NodeType::UserTask));
+        assert!(def.node("nope").is_none());
+    }
+
+    #[test]
+    fn the_approval_defaults_fail_closed() {
+        let approval = ApprovalSpec::default();
+        assert_eq!(approval.strategy, Strategy::All);
+        assert_eq!(approval.reject_mode, RejectMode::Terminate);
+        assert!(!approval.sequential);
+        assert!(approval.collection.is_empty());
+        assert!(approval.element_var.is_empty());
+    }
+
+    #[test]
+    fn the_timer_action_defaults_to_broadcast_only() {
+        assert_eq!(TimerAction::default(), TimerAction::None);
+    }
+
+    #[test]
+    fn a_script_spec_round_trips_through_json() {
+        let spec = ScriptSpec {
+            lang: "cel".into(),
+            code: "1 + 1".into(),
+            scope: "local".into(),
+        };
+        let json = serde_json::to_string(&spec).expect("serialize");
+        assert_eq!(serde_json::from_str::<ScriptSpec>(&json).expect("parse"), spec);
+    }
+}

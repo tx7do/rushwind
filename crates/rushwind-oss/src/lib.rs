@@ -248,3 +248,60 @@ pub trait ObjectStorage: Send + Sync {
         upload: &'a MultipartUploadId,
     ) -> BoxFuture<'a, Result<(), StorageError>>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_variant_renders_its_text() {
+        let cases = [
+            (StorageError::Failed("boom".into()), "oss operation failed: boom"),
+            (StorageError::NotFound, "oss: object not found"),
+            (StorageError::EmptyBucket, "oss: bucket is empty"),
+            (StorageError::EmptyObjectKey, "oss: object key is empty"),
+            (StorageError::EmptyObjectBody, "oss: object body is empty"),
+            (
+                StorageError::Unsupported,
+                "oss: operation unsupported by this engine",
+            ),
+            (
+                StorageError::InvalidLimit,
+                "oss: list limit must be greater than zero",
+            ),
+            (
+                StorageError::InvalidExpiry,
+                "oss: presign expiry must be greater than zero",
+            ),
+            (
+                StorageError::InvalidPart("part 0".into()),
+                "oss: invalid multipart part: part 0",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(StorageError::NotFound);
+        assert!(boxed.to_string().contains("not found"));
+    }
+
+    #[test]
+    fn the_config_defaults_to_plain_http_and_virtual_host_style() {
+        let config = StorageConfig::default();
+        assert!(!config.use_ssl);
+        assert!(!config.force_path_style);
+        assert!(config.bucket.is_empty());
+        assert!(config.token.is_none());
+    }
+
+    #[test]
+    fn upload_ids_compare_on_their_inner_value() {
+        let a = MultipartUploadId("u1".into());
+        assert_eq!(a, a.clone());
+        assert_ne!(a, MultipartUploadId("u2".into()));
+    }
+}

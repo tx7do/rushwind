@@ -47,3 +47,73 @@ pub fn warn_throttled(slot: &AtomicU64, component: &str, message: &str) {
         eprintln!("[rushwind.logging] {component}: {message}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs()
+    }
+
+    /// A slot stamped within the window swallows the diagnostic: the
+    /// compare-exchange cannot win, and the slot keeps its old stamp.
+    #[test]
+    fn a_fresh_slot_stays_quiet_and_keeps_its_stamp() {
+        let now = now_secs();
+        let slot = AtomicU64::new(now);
+        warn_throttled(&slot, "sink", "dropped");
+        assert_eq!(slot.load(Ordering::Relaxed), now);
+    }
+
+    #[test]
+    fn a_slot_just_inside_the_window_stays_quiet() {
+        let slot = AtomicU64::new(now_secs() - 59);
+        let before = slot.load(Ordering::Relaxed);
+        warn_throttled(&slot, "sink", "dropped");
+        assert_eq!(slot.load(Ordering::Relaxed), before);
+    }
+
+    /// A slot at or past the window advances to now — the next minute is
+    /// quiet again.
+    #[test]
+    fn an_aged_slot_advances_past_the_window() {
+        let slot = AtomicU64::new(now_secs() - 60);
+        let before = slot.load(Ordering::Relaxed);
+        warn_throttled(&slot, "sink", "dropped");
+        let after = slot.load(Ordering::Relaxed);
+        assert!(after >= before + 60, "{before} -> {after}");
+    }
+
+    /// A virgin slot (0) always emits.
+    #[test]
+    fn a_virgin_slot_emits() {
+        let slot = AtomicU64::new(0);
+        warn_throttled(&slot, "sink", "dropped");
+        assert!(slot.load(Ordering::Relaxed) > 0);
+    }
+
+    #[tokio::test]
+    async fn stop_signals_and_joins_the_writer() {
+        let (stop, mut rx) = watch::channel(false);
+        let join = tokio::spawn(async move {
+            while !*rx.borrow_and_update() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        TaskHandle::new(stop, join).stop().await;
+    }
+
+    /// A writer that already exited is still joined without a warning.
+    #[tokio::test]
+    async fn stop_joins_an_already_finished_writer() {
+        let (stop, _rx) = watch::channel(false);
+        TaskHandle::new(stop, tokio::spawn(async {})).stop().await;
+    }
+}

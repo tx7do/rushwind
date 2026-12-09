@@ -13,3 +13,6 @@ workspace = true
 [dependencies]
 rushwind-transport = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

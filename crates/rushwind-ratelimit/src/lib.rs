@@ -89,3 +89,34 @@ pub trait Limiter: Send + Sync {
     /// resolve with [`RateLimitError::Limited`].
     fn close(&self);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_variants_render_their_text() {
+        assert_eq!(
+            RateLimitError::Limited.to_string(),
+            "ratelimit: rate limit exceeded"
+        );
+        assert_eq!(
+            RateLimitError::Failed("boom".into()).to_string(),
+            "ratelimit operation failed: boom"
+        );
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(RateLimitError::Limited);
+        assert!(boxed.to_string().contains("exceeded"));
+    }
+
+    #[test]
+    fn the_system_clock_advances() {
+        let clock = system_clock();
+        let first = clock();
+        let second = clock();
+        assert!(second >= first);
+    }
+}

@@ -156,3 +156,146 @@ impl FormatRegistry {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Definition;
+
+    struct Stub(&'static str);
+
+    impl Importer for Stub {
+        fn format(&self) -> &'static str {
+            self.0
+        }
+
+        fn import(&self, data: &[u8]) -> Result<Definition> {
+            Ok(Definition {
+                key: String::from_utf8_lossy(data).into_owned(),
+                name: self.0.into(),
+                version: 1,
+                tenant_id: "t".into(),
+                format: self.0.into(),
+                source: data.to_vec(),
+                created_at: chrono::Utc::now(),
+                nodes: Default::default(),
+                edges: Vec::new(),
+            })
+        }
+    }
+
+    struct StubExporter(&'static str);
+
+    impl Exporter for StubExporter {
+        fn format(&self) -> &'static str {
+            self.0
+        }
+
+        fn export(&self, def: &Definition) -> Result<Vec<u8>> {
+            Ok(def.key.clone().into_bytes())
+        }
+    }
+
+    fn import_err(reg: &FormatRegistry, format: &str) -> FlowError {
+        match reg.resolve_import(format, b"x") {
+            Ok(_) => panic!("format {format:?} must not resolve"),
+            Err(e) => e,
+        }
+    }
+
+    fn export_err(reg: &FormatRegistry, format: &str) -> FlowError {
+        match reg.resolve_export(format) {
+            Ok(_) => panic!("format {format:?} must not resolve"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_registered_importer_resolves_by_its_format() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        let importer = reg.resolve_import("a", b"x").expect("registered");
+        assert_eq!(importer.format(), "a");
+        assert_eq!(reg.formats(), vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn an_unknown_format_lists_what_is_registered() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        let err = import_err(&reg, "zzz");
+        assert!(matches!(err, FlowError::Import(_)));
+        assert!(err.message().contains("no importer registered for format \"zzz\""));
+        assert!(err.message().contains("\"a\""), "{}", err.message());
+    }
+
+    #[test]
+    fn registering_the_same_format_again_replaces_it() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        reg.register_importer(Arc::new(Stub("b")));
+        reg.register_importer(Arc::new(Stub("a")));
+        assert_eq!(reg.formats().len(), 2);
+        assert_eq!(reg.formats(), vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    #[test]
+    fn an_empty_format_is_sniffed() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("json")));
+        reg.register_importer(Arc::new(Stub("xml")));
+        reg.set_detector(Arc::new(|data: &[u8]| {
+            if data.starts_with(b"<") {
+                "xml".to_owned()
+            } else {
+                "json".to_owned()
+            }
+        }));
+        assert_eq!(reg.resolve_import("", b"<x").unwrap().format(), "xml");
+        assert_eq!(reg.resolve_import("", b"{}").unwrap().format(), "json");
+    }
+
+    #[test]
+    fn an_empty_format_falls_back_to_the_default_when_sniffing_yields_nothing() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        reg.set_detector(Arc::new(|_: &[u8]| String::new()));
+        reg.set_default("a");
+        assert_eq!(reg.resolve_import("", b"x").unwrap().format(), "a");
+    }
+
+    #[test]
+    fn an_empty_format_without_a_default_or_detector_fails() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        let err = import_err(&reg, "");
+        assert!(err.message().contains("for format \"\""));
+    }
+
+    #[test]
+    fn exporters_resolve_independently_of_importers() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        reg.register_exporter(Arc::new(StubExporter("a")));
+        let def = Stub("a").import(b"k").unwrap();
+        let out = reg.resolve_export("a").unwrap().export(&def).unwrap();
+        assert_eq!(out, b"k");
+        assert!(matches!(export_err(&reg, "b"), FlowError::Import(_)));
+    }
+
+    #[test]
+    fn a_registry_clone_shares_its_table() {
+        let reg = FormatRegistry::new();
+        let clone = reg.clone();
+        reg.register_importer(Arc::new(Stub("a")));
+        assert!(clone.resolve_import("a", b"x").is_ok());
+    }
+
+    #[test]
+    fn debug_names_the_registered_formats() {
+        let reg = FormatRegistry::new();
+        reg.register_importer(Arc::new(Stub("a")));
+        let rendered = format!("{reg:?}");
+        assert!(rendered.contains("\"a\""), "{rendered}");
+    }
+}

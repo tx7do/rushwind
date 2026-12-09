@@ -112,3 +112,41 @@ pub trait Cache: Send + Sync {
     /// underlying client stays open).
     fn close(&self) -> BoxFuture<'_, Result<(), CacheError>>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_error_renders_its_text() {
+        assert_eq!(
+            CacheError::Failed("boom".into()).to_string(),
+            "cache operation failed: boom"
+        );
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(CacheError::Failed("x".into()));
+        assert!(boxed.to_string().contains("x"));
+    }
+
+    #[test]
+    fn an_item_carries_its_ttl_option() {
+        let item = Item {
+            key: "k".into(),
+            value: b"v".to_vec(),
+            ttl: Some(Duration::from_secs(5)),
+        };
+        assert_eq!(item.key, "k");
+        assert_eq!(item.value, b"v");
+        assert_eq!(item.ttl, Some(Duration::from_secs(5)));
+
+        let no_ttl = Item {
+            ttl: None,
+            ..item
+        };
+        assert_eq!(no_ttl.ttl, None);
+    }
+}

@@ -59,3 +59,110 @@ where
         .map_err(|e| internal_error(format!("marshal {}", e)))?;
     Ok(out.into_inner())
 }
+
+#[cfg(test)]
+mod tests {
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+    };
+    use prost_reflect::{DescriptorPool, Value};
+    use rushwind_redact::RedactPlan;
+
+    use super::*;
+
+    const OUT_FQ: &str = "codec.test.v1.Out";
+
+    /// One message: a string, an int32 and an int64 (which protojson emits
+    /// as a string), plus an unset nested message.
+    fn test_pool() -> &'static DescriptorPool {
+        let field = |name: &str, number: i32, ty: Type| FieldDescriptorProto {
+            name: Some(name.to_string()),
+            number: Some(number),
+            label: Some(Label::Optional as i32),
+            r#type: Some(ty as i32),
+            type_name: (ty == Type::Message).then(|| ".codec.test.v1.Inner".to_string()),
+            ..Default::default()
+        };
+        let inner = DescriptorProto {
+            name: Some("Inner".to_string()),
+            ..Default::default()
+        };
+        let msg = DescriptorProto {
+            name: Some("Out".to_string()),
+            field: vec![
+                field("name", 1, Type::String),
+                field("count", 2, Type::Int32),
+                field("big", 3, Type::Int64),
+                field("inner", 4, Type::Message),
+            ],
+            ..Default::default()
+        };
+        let file = FileDescriptorProto {
+            name: Some("codec_test.proto".to_string()),
+            package: Some("codec.test.v1".to_string()),
+            syntax: Some("proto3".to_string()),
+            message_type: vec![msg, inner],
+            ..Default::default()
+        };
+        Box::leak(Box::new(
+            DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: vec![file] })
+                .unwrap(),
+        ))
+    }
+
+    fn out(name: &str, count: i32, big: i64) -> DynamicMessage {
+        let desc = test_pool().get_message_by_name(OUT_FQ).unwrap();
+        let mut msg = DynamicMessage::new(desc);
+        msg.set_field_by_name("name", Value::String(name.to_string()));
+        msg.set_field_by_name("count", Value::I32(count));
+        msg.set_field_by_name("big", Value::I64(big));
+        msg
+    }
+
+    fn json(msg: &DynamicMessage) -> serde_json::Value {
+        serde_json::from_slice(&serialize_response(test_pool(), OUT_FQ, msg, None).unwrap())
+            .expect("valid json")
+    }
+
+    #[test]
+    fn set_fields_serialize_with_their_json_types() {
+        let value = json(&out("bolt", 7, 12));
+        assert_eq!(value["name"], "bolt");
+        assert_eq!(value["count"], 7);
+        // protojson renders 64-bit integers as strings.
+        assert_eq!(value["big"], "12");
+    }
+
+    /// `EmitUnpopulated`: unset scalars emit their defaults and an unset
+    /// singular message emits `null`.
+    #[test]
+    fn unset_fields_are_emitted() {
+        let desc = test_pool().get_message_by_name(OUT_FQ).unwrap();
+        let empty = DynamicMessage::new(desc);
+        let value = json(&empty);
+        assert_eq!(value["name"], "");
+        assert_eq!(value["count"], 0);
+        assert!(value["inner"].is_null(), "{value}");
+    }
+
+    #[test]
+    fn an_unknown_message_is_an_internal_error_naming_it() {
+        let msg = out("x", 1, 1);
+        let err = serialize_response(test_pool(), "codec.test.v1.Nope", &msg, None).unwrap_err();
+        assert_eq!(err.status, 500);
+        assert!(err.reason.is_empty());
+        assert!(err.message.contains("codec.test.v1.Nope"), "{}", err.message);
+    }
+
+    /// An empty plan leaves the payload untouched.
+    #[test]
+    fn an_empty_plan_changes_nothing() {
+        let plan = RedactPlan::build(test_pool()).unwrap();
+        let msg = out("bolt", 7, 12);
+        let with_plan = serialize_response(test_pool(), OUT_FQ, &msg, Some((&plan, "/svc/M")))
+            .expect("serialize");
+        let without = serialize_response(test_pool(), OUT_FQ, &msg, None).expect("serialize");
+        assert_eq!(with_plan, without);
+    }
+}

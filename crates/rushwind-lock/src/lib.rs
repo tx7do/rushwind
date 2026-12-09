@@ -131,3 +131,43 @@ pub trait LockManager: Send + Sync {
     /// Releases engine resources.
     fn close(&self) -> BoxFuture<'_, Result<(), LockError>>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_variants_render_their_text() {
+        assert_eq!(
+            LockError::Failed("boom".into()).to_string(),
+            "lock operation failed: boom"
+        );
+        assert_eq!(
+            LockError::InvalidTtl("zero".into()).to_string(),
+            "invalid lock ttl: zero"
+        );
+    }
+
+    #[test]
+    fn the_error_is_a_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(LockError::InvalidTtl("0s".into()));
+        assert!(boxed.to_string().contains("0s"));
+    }
+
+    #[test]
+    fn handles_compare_on_key_and_token() {
+        let a = LockHandle {
+            key: "k".into(),
+            token: "t".into(),
+        };
+        assert_eq!(a, a.clone());
+        assert_ne!(
+            a,
+            LockHandle {
+                key: "k".into(),
+                token: "other".into()
+            }
+        );
+        assert_eq!(format!("{a:?}"), "LockHandle { key: \"k\", token: \"t\" }");
+    }
+}

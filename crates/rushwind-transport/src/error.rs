@@ -35,3 +35,34 @@ impl fmt::Display for ServerError {
 }
 
 impl std::error::Error for ServerError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_variant_renders_its_own_text() {
+        assert_eq!(
+            ServerError::Cancelled.to_string(),
+            "server cancelled by shutdown signal"
+        );
+        assert_eq!(
+            ServerError::Timeout.to_string(),
+            "lifecycle phase exceeded its deadline"
+        );
+        assert_eq!(
+            ServerError::Failed("bind".into()).to_string(),
+            "server failed: bind"
+        );
+        assert_eq!(
+            ServerError::Panicked("boom".into()).to_string(),
+            "server panicked: boom"
+        );
+    }
+
+    #[test]
+    fn the_error_is_usable_as_a_boxed_std_error() {
+        let boxed: Box<dyn std::error::Error> = Box::new(ServerError::Timeout);
+        assert!(boxed.to_string().contains("deadline"));
+    }
+}

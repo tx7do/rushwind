@@ -106,3 +106,130 @@ impl Default for PluginRegistry {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::registry::Registry;
+
+    struct Stub(&'static str);
+
+    impl LogPlugin for Stub {
+        fn kind(&self) -> &'static str {
+            self.0
+        }
+
+        fn build(&self, _output: &OutputConfig) -> Result<PluginOutput, String> {
+            Ok(PluginOutput {
+                layer: Box::new(tracing_subscriber::fmt::layer()),
+                handle: None,
+            })
+        }
+    }
+
+    struct Decorator(&'static str);
+
+    impl LogPlugin for Decorator {
+        fn kind(&self) -> &'static str {
+            self.0
+        }
+
+        fn build(&self, _output: &OutputConfig) -> Result<PluginOutput, String> {
+            Err("decorator needs the registry".into())
+        }
+
+        fn build_with_registry(
+            &self,
+            _output: &OutputConfig,
+            registry: &PluginRegistry,
+        ) -> Result<PluginOutput, String> {
+            let _ = registry.kinds();
+            Ok(PluginOutput {
+                layer: Box::new(tracing_subscriber::fmt::layer()),
+                handle: None,
+            })
+        }
+    }
+
+    fn output() -> OutputConfig {
+        OutputConfig::stdout()
+    }
+
+    #[test]
+    fn a_registered_plugin_resolves_by_kind() {
+        let registry = PluginRegistry::new().register(Stub("file"));
+        assert_eq!(registry.get("file").expect("registered").kind(), "file");
+        assert!(registry.get("stdout").is_none());
+    }
+
+    #[test]
+    fn kinds_are_sorted() {
+        let registry = PluginRegistry::new()
+            .register(Stub("z"))
+            .register(Stub("a"))
+            .register(Stub("m"));
+        assert_eq!(registry.kinds(), vec!["a", "m", "z"]);
+    }
+
+    #[test]
+    fn a_duplicate_kind_later_registration_wins() {
+        let registry = PluginRegistry::new()
+            .register(Stub("file"))
+            .register(Stub("file"));
+        assert_eq!(registry.kinds(), vec!["file"]);
+        assert_eq!(registry.get("file").expect("registered").kind(), "file");
+    }
+
+    #[test]
+    fn register_arc_replaces_a_same_kind_plugin() {
+        let mut registry = PluginRegistry::new().register(Stub("file"));
+        registry.register_arc(Arc::new(Stub("file")));
+        assert_eq!(registry.kinds(), vec!["file"]);
+    }
+
+    #[test]
+    fn an_empty_registry_has_no_kinds() {
+        assert!(PluginRegistry::new().kinds().is_empty());
+        assert!(PluginRegistry::default().kinds().is_empty());
+    }
+
+    #[test]
+    fn a_plain_plugin_builds_through_the_default_registry_path() {
+        let registry = PluginRegistry::new().register(Stub("file"));
+        let plugin = registry.get("file").expect("registered");
+        assert!(plugin.build_with_registry(&output(), &registry).is_ok());
+    }
+
+    #[test]
+    fn a_decorator_builds_through_the_registry_path() {
+        let registry = PluginRegistry::new().register(Decorator("sample"));
+        let plugin = registry.get("sample").expect("registered");
+        assert!(plugin.build(&output()).is_err());
+        assert!(plugin.build_with_registry(&output(), &registry).is_ok());
+    }
+
+    #[test]
+    fn the_default_handle_hooks_are_no_ops() {
+        struct Handle;
+        #[async_trait]
+        impl PluginHandle for Handle {
+            async fn shutdown(&mut self) {}
+        }
+        let ctx = RuntimeContext {
+            database_source: None,
+        };
+        let mut handle = Handle;
+        let _: Box<dyn Layer<Registry>> = Box::new(tracing_subscriber::fmt::layer());
+        // The default `start` is a success.
+        assert!(futures_block_on(handle.start(&ctx)).is_ok());
+        futures_block_on(handle.shutdown());
+    }
+
+    /// Minimal blocking runner: these hooks are trivially ready.
+    fn futures_block_on<F: std::future::Future>(f: F) -> F::Output {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        rt.block_on(f)
+    }
+}

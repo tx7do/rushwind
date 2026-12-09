@@ -8591,6 +8591,7 @@ dependencies = [
 name = "rushwind-transport"
 version = "0.0.1"
 dependencies = [
+ "tokio",
  "tokio-util",
 ]
 
