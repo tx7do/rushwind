@@ -25,17 +25,15 @@
 
 二合一不等于全家桶——单仓是开发视图，不是链接视图：你不用的引擎不会进你的依赖树，域与域之间只通过契约 crate 相连。核心依旧不含日志、不含注册中心、不含配置中心：那些是积木，不是底板。
 
-## 设计哲学
-
-> **不是全家桶，而是积木盒。**
+## 设计取舍
 
 框架核心只做一件事：**可靠的多服务器生命周期编排**——并发启动、级联停机、分阶段限时、结果观察。契约先行：每个能力域都是一份契约 crate，每个具体引擎、每个协议栈都是独立的适配器 crate，由使用者按需拼装。
 
-一切按 Rust 的所有权、取消与错误模型原生设计；契约语义与预算、停机行为的规范细节见 [docs/architecture.md](./docs/architecture.md)，live 服务器验证的方法论与九服务器矩阵见 [docs/live-verification.md](./docs/live-verification.md)。数据访问层是同一哲学的延伸：`rushwind-storage` 用一套 Repository 契约驾驭多种存储引擎——每引擎一个适配器 crate，按需引入。
+一切按 Rust 的所有权、取消与错误模型原生设计；契约语义与预算、停机行为的规范细节见 [docs/architecture.md](./docs/architecture.md)，live 服务器验证的方法论与九服务器矩阵见 [docs/live-verification.md](./docs/live-verification.md)。数据访问层是同一思路的延伸：`rushwind-storage` 用一套 Repository 契约驾驭多种存储引擎——每引擎一个适配器 crate，按需引入。
 
 ## 快速开始
 
-依赖四个 crate：`rushwind-core`、`rushwind-transport`、`rushwind-transport-axum`、`rushwind-http`（外加 tokio 与 axum）。三十行跑起第一个带统一中间件栈的 HTTP 服务：
+依赖四个 crate：`rushwind-core`、`rushwind-transport`、`rushwind-transport-axum`、`rushwind-http`（外加 tokio 与 axum）。下面是最小的 HTTP 服务示例，带统一中间件栈：
 
 ```rust
 use std::net::SocketAddr;

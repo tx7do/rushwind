@@ -25,17 +25,15 @@ Most ecosystems split framework and plugins across repositories: the framework r
 
 Two-in-one does not mean batteries-included — the single repo is a development view, not a link view: engines you don't use never enter your dependency tree, and domains connect only through their contract crates. The core still contains no logging, no registry, no config center: those are bricks, not the baseplate.
 
-## Design philosophy
-
-> **Not a batteries-included framework. A box of bricks.**
+## Design trade-offs
 
 The framework core does exactly one thing: **reliable multi-server lifecycle orchestration** — concurrent startup, cascading shutdown, per-phase time budgets, observable outcomes. Contracts first: every capability domain is a contract crate; every concrete engine and every protocol stack is a separate adapter crate that the user snaps in as needed.
 
-Everything is designed native to Rust's ownership, cancellation, and error models; normative details of contract semantics, budgets, and shutdown behavior live in [docs/architecture.md](./docs/architecture.md) (Chinese). The data-access layer extends the same philosophy: `rushwind-storage` drives many storage engines with one Repository contract — one adapter crate per engine, pulled in as needed.
+Everything is designed native to Rust's ownership, cancellation, and error models; normative details of contract semantics, budgets, and shutdown behavior live in [docs/architecture.md](./docs/architecture.md) (Chinese). The data-access layer follows the same idea: `rushwind-storage` drives many storage engines with one Repository contract — one adapter crate per engine, pulled in as needed.
 
 ## Quick start
 
-Four crates are needed: `rushwind-core`, `rushwind-transport`, `rushwind-transport-axum`, `rushwind-http` (plus tokio and axum). Thirty lines get the first HTTP service with the unified middleware stack running:
+Four crates are needed: `rushwind-core`, `rushwind-transport`, `rushwind-transport-axum`, `rushwind-http` (plus tokio and axum). The smallest HTTP service, with the unified middleware stack, looks like this:
 
 ```rust
 use std::net::SocketAddr;
