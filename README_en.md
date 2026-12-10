@@ -8,6 +8,8 @@
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.81+-DEA584?logo=rust)](https://www.rust-lang.org/)
+[![last commit](https://img.shields.io/github/last-commit/tx7do/rushwind?label=last%20commit&color=8A8A2E)](https://github.com/tx7do/rushwind/commits)
+[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-2EA043)](https://github.com/tx7do/rushwind/pulls)
 [![CI](https://github.com/tx7do/rushwind/actions/workflows/ci.yml/badge.svg)](https://github.com/tx7do/rushwind/actions/workflows/ci.yml)
 
 **The Rust microservice framework — core and the full plugin fleet, in one repository.**
