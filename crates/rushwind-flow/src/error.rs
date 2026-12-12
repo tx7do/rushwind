@@ -83,7 +83,10 @@ mod tests {
     fn every_variant_has_its_own_stable_kind() {
         let cases = [
             (FlowError::NotFound("m".into()), "not_found"),
-            (FlowError::InvalidDefinition("m".into()), "invalid_definition"),
+            (
+                FlowError::InvalidDefinition("m".into()),
+                "invalid_definition",
+            ),
             (FlowError::InvalidState("m".into()), "invalid_state"),
             (FlowError::Forbidden("m".into()), "forbidden"),
             (FlowError::NotConfigured("m".into()), "not_configured"),

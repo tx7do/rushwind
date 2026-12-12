@@ -152,7 +152,11 @@ mod tests {
         let err = serialize_response(test_pool(), "codec.test.v1.Nope", &msg, None).unwrap_err();
         assert_eq!(err.status, 500);
         assert!(err.reason.is_empty());
-        assert!(err.message.contains("codec.test.v1.Nope"), "{}", err.message);
+        assert!(
+            err.message.contains("codec.test.v1.Nope"),
+            "{}",
+            err.message
+        );
     }
 
     /// An empty plan leaves the payload untouched.

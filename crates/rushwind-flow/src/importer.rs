@@ -178,7 +178,7 @@ mod tests {
                 format: self.0.into(),
                 source: data.to_vec(),
                 created_at: chrono::Utc::now(),
-                nodes: Default::default(),
+                nodes: BTreeMap::default(),
                 edges: Vec::new(),
             })
         }
@@ -225,7 +225,9 @@ mod tests {
         reg.register_importer(Arc::new(Stub("a")));
         let err = import_err(&reg, "zzz");
         assert!(matches!(err, FlowError::Import(_)));
-        assert!(err.message().contains("no importer registered for format \"zzz\""));
+        assert!(err
+            .message()
+            .contains("no importer registered for format \"zzz\""));
         assert!(err.message().contains("\"a\""), "{}", err.message());
     }
 

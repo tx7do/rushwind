@@ -256,7 +256,10 @@ mod tests {
     #[test]
     fn every_error_variant_renders_its_text() {
         let cases = [
-            (StorageError::Failed("boom".into()), "oss operation failed: boom"),
+            (
+                StorageError::Failed("boom".into()),
+                "oss operation failed: boom",
+            ),
             (StorageError::NotFound, "oss: object not found"),
             (StorageError::EmptyBucket, "oss: bucket is empty"),
             (StorageError::EmptyObjectKey, "oss: object key is empty"),

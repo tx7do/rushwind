@@ -440,7 +440,7 @@ mod tests {
         let def = definition();
         let out: Vec<&str> = def.out_edges("a").iter().map(|e| e.id.as_str()).collect();
         assert_eq!(out, vec!["e2", "e3"]);
-        assert!(def.out_edges("e").is_empty());
+        assert_eq!(def.out_edges("e"), Vec::<&Edge>::new());
     }
 
     #[test]
@@ -458,8 +458,8 @@ mod tests {
         assert_eq!(approval.strategy, Strategy::All);
         assert_eq!(approval.reject_mode, RejectMode::Terminate);
         assert!(!approval.sequential);
-        assert!(approval.collection.is_empty());
-        assert!(approval.element_var.is_empty());
+        assert_eq!(approval.collection, "");
+        assert_eq!(approval.element_var, "");
     }
 
     #[test]
@@ -475,6 +475,9 @@ mod tests {
             scope: "local".into(),
         };
         let json = serde_json::to_string(&spec).expect("serialize");
-        assert_eq!(serde_json::from_str::<ScriptSpec>(&json).expect("parse"), spec);
+        assert_eq!(
+            serde_json::from_str::<ScriptSpec>(&json).expect("parse"),
+            spec
+        );
     }
 }

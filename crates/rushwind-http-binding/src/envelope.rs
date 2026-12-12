@@ -106,7 +106,11 @@ mod tests {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
-        (status, content_type, String::from_utf8(bytes.to_vec()).expect("utf8"))
+        (
+            status,
+            content_type,
+            String::from_utf8(bytes.to_vec()).expect("utf8"),
+        )
     }
 
     #[test]

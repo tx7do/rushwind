@@ -143,10 +143,7 @@ mod tests {
         assert_eq!(item.value, b"v");
         assert_eq!(item.ttl, Some(Duration::from_secs(5)));
 
-        let no_ttl = Item {
-            ttl: None,
-            ..item
-        };
+        let no_ttl = Item { ttl: None, ..item };
         assert_eq!(no_ttl.ttl, None);
     }
 }

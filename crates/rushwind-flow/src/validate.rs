@@ -426,7 +426,10 @@ mod tests {
     #[test]
     fn a_missing_end_is_rejected() {
         let d = def(
-            vec![node("s", NodeType::StartEvent), node("t", NodeType::UserTask)],
+            vec![
+                node("s", NodeType::StartEvent),
+                node("t", NodeType::UserTask),
+            ],
             vec![edge("e1", "s", "t")],
         );
         assert!(err(&d).contains("want at least 1 endEvent, got 0"));
@@ -447,7 +450,11 @@ mod tests {
                 node("t", NodeType::UserTask),
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "t", "s")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "t", "s"),
+            ],
         );
         assert!(err(&d).contains("must have 0 in / 1 out"));
     }
@@ -482,10 +489,8 @@ mod tests {
 
     #[test]
     fn a_timer_event_without_a_duration_is_rejected() {
-        assert!(
-            err(&linear(task(NodeType::IntermediateTimerEvent)))
-                .contains("missing positive duration")
-        );
+        assert!(err(&linear(task(NodeType::IntermediateTimerEvent)))
+            .contains("missing positive duration"));
     }
 
     #[test]
@@ -508,8 +513,7 @@ mod tests {
     #[test]
     fn a_message_event_without_a_name_is_rejected() {
         assert!(
-            err(&linear(task(NodeType::IntermediateMessageEvent)))
-                .contains("missing message name")
+            err(&linear(task(NodeType::IntermediateMessageEvent))).contains("missing message name")
         );
     }
 
@@ -522,7 +526,11 @@ mod tests {
                 node("b", NodeType::BoundaryEvent),
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "b", "e")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "b", "e"),
+            ],
         );
         assert!(err(&d).contains("missing attachedToRef"));
     }
@@ -539,7 +547,11 @@ mod tests {
                 b,
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "b", "e")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "b", "e"),
+            ],
         );
         assert!(err(&d).contains("attached to unknown node"));
     }
@@ -555,7 +567,11 @@ mod tests {
                 b,
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "b", "e")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "b", "e"),
+            ],
         );
         assert!(err(&d).contains("missing trigger"));
     }
@@ -572,7 +588,11 @@ mod tests {
                 b,
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "b", "e")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "b", "e"),
+            ],
         );
         assert!(err(&d).contains("can only attach to callActivity"));
     }
@@ -594,7 +614,11 @@ mod tests {
                 b,
                 node("e", NodeType::EndEvent),
             ],
-            vec![edge("e1", "s", "t"), edge("e2", "t", "e"), edge("e3", "b", "e")],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "e"),
+                edge("e3", "b", "e"),
+            ],
         );
         assert!(err(&d).contains("can only attach to userTask"));
     }
@@ -602,7 +626,10 @@ mod tests {
     #[test]
     fn an_error_end_without_a_code_is_rejected() {
         let d = def(
-            vec![node("s", NodeType::StartEvent), node("ee", NodeType::ErrorEndEvent)],
+            vec![
+                node("s", NodeType::StartEvent),
+                node("ee", NodeType::ErrorEndEvent),
+            ],
             vec![edge("e1", "s", "ee")],
         );
         assert!(err(&d).contains("missing error code"));

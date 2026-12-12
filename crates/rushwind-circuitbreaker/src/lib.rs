@@ -240,10 +240,11 @@ mod tests {
     #[tokio::test]
     async fn an_open_circuit_never_runs_the_closure() {
         let breaker = Scripted::new(false);
-        let out: std::result::Result<u32, ExecuteError<&str>> = execute(breaker.as_ref(), || async {
-            panic!("closure must not run")
-        })
-        .await;
+        let out: std::result::Result<u32, ExecuteError<&str>> =
+            execute(breaker.as_ref(), || async {
+                panic!("closure must not run")
+            })
+            .await;
         assert!(matches!(out, Err(ExecuteError::CircuitOpen)));
         assert_eq!(breaker.successes.load(Ordering::Relaxed), 0);
         assert_eq!(breaker.failures.load(Ordering::Relaxed), 0);
