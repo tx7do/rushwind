@@ -380,3 +380,9 @@ A green `cargo test` is the definition of conformant. Contract semantics and the
 ## License
 
 [MIT License](./LICENSE)
+
+<div align="center">
+
+**"Swift as the wind."** — Sun Tzu, *The Art of War* (「其疾如風」)
+
+</div>

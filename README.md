@@ -390,3 +390,9 @@ rushwind_testkit::rushwind_storage_conformance_suite!(crate::fresh_repo);
 ## 许可
 
 [MIT License](./LICENSE)
+
+<div align="center">
+
+**其疾如风。**——《孙子兵法 · 军争篇》
+
+</div>
