@@ -1,10 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="RushWind" style="color:#0F172A">
-  <g transform="translate(-24,-6)" stroke="currentColor" fill="none" stroke-linecap="round">
-    <path d="M 100 212 H 136" stroke-width="14"/>
-    <path d="M 92 260 H 128" stroke-width="14"/>
-    <path d="M 176 172 V 356" stroke-width="48"/>
-    <path d="M 176 172 H 256 A 56 56 0 0 1 256 284 H 176" stroke-width="48"/>
-    <path d="M 190 265 C 300 346 368 360 446 322 C 402 360 296 378 162 303 Z" fill="currentColor" stroke="none"/>
-    <path d="M 456 330 L 476 324" stroke-width="8"/>
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M 130 366 L 168 242 C 192 168 254 148 306 148 C 358 148 384 182 380 222 C 376 262 338 288 286 300" stroke-width="50"/>
+    <path d="M 294 218 C 256 218 232 242 232 272 C 232 316 288 366 368 366 C 392 366 410 362 422 358" stroke-width="48"/>
+    <path d="M 118 202 C 124 200 130 204 132 210 C 134 216 130 222 124 224 L 62 241 C 58 242 57 238 61 236 Z" fill="currentColor" stroke="none"/>
+    <path d="M 100 256 C 107 254 114 258 116 265 C 118 272 114 279 107 281 L 38 300 C 34 301 33 296 37 294 Z" fill="currentColor" stroke="none"/>
   </g>
 </svg>
