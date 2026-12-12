@@ -32,7 +32,7 @@ pub trait Authenticator: Send + Sync {
 
 ```rust
 // JWT：构造即校验算法与密钥匹配
-let options = JwtOptions::new().with_algorithm("HS512")?.with_key(b"hs512-secret");
+let options = JwtOptions::new().with_algorithm("HS512")?.with_key(b"hs512-secret")?;
 let auth = JwtAuthenticator::new(options);
 let token = auth.create_identity(&claims)?;        // 铸造
 let claims = auth.authenticate_token(&token)?;     // 验证
