@@ -240,7 +240,7 @@ md-5 = "0.11"
 # and would either sit ignored in deny.toml or in the graph. aws-lc-rs is
 # already in the tree under rustls on every lane, so the C build costs
 # nothing new, and the whole workspace lands on one crypto stack.
-jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 getrandom = "0.4"
 
 # SeaORM backs the storage adapter: dynamic statement building (sea_query),
