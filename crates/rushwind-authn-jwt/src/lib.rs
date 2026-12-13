@@ -27,7 +27,7 @@
 //!   [`AuthnError::UnsupportedSigningMethod`].
 //! - an unknown algorithm name is rejected at builder time, not surfaced
 //!   later.
-//! - a PEM parse failure rejects with
+//! - a PEM parse failure, or an empty symmetric secret, rejects with
 //!   [`GetKeyFailed`](AuthnError::GetKeyFailed) at builder time — fail
 //!   loud, not a silently unconfigured engine.
 //! - library error variants map where the underlying library classifies
@@ -110,11 +110,17 @@ impl JwtOptions {
 
     /// A symmetric secret used for both minting and verification. Only
     /// meaningful for the HS family; an asymmetric algorithm with a
-    /// secret-shaped key fails at sign time.
-    pub fn with_key(mut self, secret: &[u8]) -> Self {
-        self.encoding_key = Some(EncodingKey::from_secret(secret));
-        self.decoding_key = Some(DecodingKey::from_secret(secret));
-        self
+    /// secret-shaped key fails at sign time. An empty secret rejects
+    /// with [`AuthnError::GetKeyFailed`] — `jsonwebtoken` 12 turned
+    /// `from_secret` into a fallible call.
+    pub fn with_key(mut self, secret: &[u8]) -> Result<Self, AuthnError> {
+        let encoding_key =
+            EncodingKey::from_secret(secret).map_err(|_| AuthnError::GetKeyFailed)?;
+        let decoding_key =
+            DecodingKey::from_secret(secret).map_err(|_| AuthnError::GetKeyFailed)?;
+        self.encoding_key = Some(encoding_key);
+        self.decoding_key = Some(decoding_key);
+        Ok(self)
     }
 
     /// A typed key for minting.
@@ -307,7 +313,7 @@ MCowBQYDK2VwAyEAzwQGegWNA/iKUVekymVdpsE8TorV48DjLobsnYP7VBI=
     }
 
     fn hs_engine(key: &[u8]) -> JwtAuthenticator {
-        JwtAuthenticator::new(JwtOptions::new().with_key(key))
+        JwtAuthenticator::new(JwtOptions::new().with_key(key).unwrap())
     }
 
     fn auth_headers(token: &str) -> Vec<(String, String)> {
@@ -332,7 +338,8 @@ MCowBQYDK2VwAyEAzwQGegWNA/iKUVekymVdpsE8TorV48DjLobsnYP7VBI=
         let options = JwtOptions::new()
             .with_algorithm("HS512")
             .unwrap()
-            .with_key(b"hs512-secret");
+            .with_key(b"hs512-secret")
+            .unwrap();
         let auth = JwtAuthenticator::new(options);
         let token = auth.create_identity(&subject_claims("bob")).unwrap();
         let claims = auth.authenticate_token(&token).unwrap();
@@ -454,7 +461,8 @@ MCowBQYDK2VwAyEAzwQGegWNA/iKUVekymVdpsE8TorV48DjLobsnYP7VBI=
             JwtOptions::new()
                 .with_algorithm("HS384")
                 .unwrap()
-                .with_key(b"shared"),
+                .with_key(b"shared")
+                .unwrap(),
         );
         let token = minter.create_identity(&subject_claims("x")).unwrap();
         assert_eq!(
@@ -498,6 +506,17 @@ MCowBQYDK2VwAyEAzwQGegWNA/iKUVekymVdpsE8TorV48DjLobsnYP7VBI=
             JwtOptions::new()
                 .with_ed25519_private_key_from_pem(b"not a pem")
                 .unwrap_err(),
+            AuthnError::GetKeyFailed
+        );
+    }
+
+    #[test]
+    fn an_empty_secret_rejects_at_build_time() {
+        // `jsonwebtoken` 12 made `from_secret` fallible; an empty secret
+        // is its rejection case, surfaced here rather than left to fail
+        // at sign time on a half-built engine.
+        assert_eq!(
+            JwtOptions::new().with_key(b"").unwrap_err(),
             AuthnError::GetKeyFailed
         );
     }

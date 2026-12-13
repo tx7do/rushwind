@@ -21,6 +21,12 @@ pub fn bind_addr() -> SocketAddr {
 /// the implicit builder-provider resolution is ambiguous and panics;
 /// pinning the provider here keeps the fixtures hermetic to that
 /// union. Idempotent: a second call is a no-op error that is ignored.
+///
+/// rustls 0.23.48 deprecated the ring provider (it lacks post-quantum
+/// key exchange); it is still the right pick for these fixtures, whose
+/// graph is ring-only, and the deprecation has no drop-in ring
+/// successor yet.
+#[allow(deprecated)]
 fn ensure_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -135,6 +141,8 @@ pub async fn h3_request(
 struct SkipServerVerification(Arc<rustls::crypto::CryptoProvider>);
 
 impl SkipServerVerification {
+    /// See `ensure_provider` on the deprecated ring provider.
+    #[allow(deprecated)]
     fn new() -> Arc<Self> {
         Arc::new(Self(Arc::new(rustls::crypto::ring::default_provider())))
     }
