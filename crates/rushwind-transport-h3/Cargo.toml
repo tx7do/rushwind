@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 rushwind-transport = { workspace = true }
-h3 = "0.0.8"
+h3 = "0.0.9"
 h3-quinn = "0.0.10"
 bytes = "1"
 http = "1"
@@ -22,7 +22,7 @@ tokio = { workspace = true, features = ["macros", "rt", "time"] }
 [dev-dependencies]
 rushwind-core = { workspace = true }
 rushwind-testkit = { workspace = true }
-h3 = "0.0.8"
+h3 = "0.0.9"
 h3-quinn = "0.0.10"
 bytes = "1"
 http = "1"
