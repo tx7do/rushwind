@@ -16,6 +16,13 @@ pub fn bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+/// The ring provider, annotated for the deprecated
+/// `default_provider`.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Installs the ring provider as the process default, once. The
 /// dependency graph unions more than one rustls provider feature, so
 /// the implicit builder-provider resolution is ambiguous and panics;
@@ -40,7 +47,9 @@ pub fn server_config() -> quinn::ServerConfig {
         .expect("self-signed certificate generation must succeed");
     let cert_der = CertificateDer::from(cert.cert);
     let priv_key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    let mut rustls_config = rustls::ServerConfig::builder()
+    let mut rustls_config = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports the default protocol versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], priv_key.into())
         .expect("rustls server config must build");
@@ -56,7 +65,9 @@ pub fn server_config() -> quinn::ServerConfig {
 pub fn client_endpoint() -> quinn::Endpoint {
     ensure_provider();
     let mut endpoint = quinn::Endpoint::client(bind_addr()).expect("client bind must succeed");
-    let mut rustls_config = rustls::ClientConfig::builder()
+    let mut rustls_config = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports the default protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(SkipServerVerification::new())
         .with_no_client_auth();
@@ -142,9 +153,8 @@ struct SkipServerVerification(Arc<rustls::crypto::CryptoProvider>);
 
 impl SkipServerVerification {
     /// See `ensure_provider` on the deprecated ring provider.
-    #[allow(deprecated)]
     fn new() -> Arc<Self> {
-        Arc::new(Self(Arc::new(rustls::crypto::ring::default_provider())))
+        Arc::new(Self(ring_provider()))
     }
 }
 
