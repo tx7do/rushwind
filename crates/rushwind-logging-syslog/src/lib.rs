@@ -244,7 +244,15 @@ fn build_tls(settings: &Settings) -> Result<TlsConnector, String> {
     } else {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
-    let config = ClientConfig::builder()
+    // rustls 0.23.49 弃用了 `ClientConfig::builder()`（不再隐式取进程
+    // 默认 provider）。本 crate 的 rustls/tokio-rustls 依赖只开了 ring，
+    // 图里也只有这一个 provider，直接显式传它。ring 本身在 0.23.48 起
+    // 带弃用标记（缺后量子密钥交换），这是该 crate 唯一可用的 provider。
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("rustls protocol versions: {error}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(config)))

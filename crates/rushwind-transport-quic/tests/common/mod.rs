@@ -17,6 +17,13 @@ pub fn bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+/// The ring provider, annotated for the deprecated
+/// `default_provider`.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Installs the ring provider as the process default, once. The
 /// dependency graph unions more than one rustls provider feature, so
 /// the implicit builder-provider resolution is ambiguous and panics;
@@ -48,7 +55,9 @@ pub fn client_endpoint() -> quinn::Endpoint {
     ensure_provider();
     let mut endpoint = quinn::Endpoint::client(SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("client bind must succeed");
-    let rustls_config = rustls::ClientConfig::builder()
+    let rustls_config = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports the default protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(SkipServerVerification::new())
         .with_no_client_auth();
@@ -157,9 +166,8 @@ struct SkipServerVerification(Arc<rustls::crypto::CryptoProvider>);
 
 impl SkipServerVerification {
     /// See `ensure_provider` on the deprecated ring provider.
-    #[allow(deprecated)]
     fn new() -> Arc<Self> {
-        Arc::new(Self(Arc::new(rustls::crypto::ring::default_provider())))
+        Arc::new(Self(ring_provider()))
     }
 }
 
