@@ -20,5 +20,5 @@ rushwind-transport = { workspace = true }
 rushwind-registry = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-etcd-client = "0.20"
+etcd-client = "0.21"
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }

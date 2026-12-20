@@ -17,7 +17,7 @@ live = []
 [dependencies]
 rushwind-config = { workspace = true }
 rushwind-transport = { workspace = true }
-etcd-client = "0.20"
+etcd-client = "0.21"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
