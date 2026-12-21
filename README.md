@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/logo/rushwind-icon.svg" alt="RushWind · 锐风" width="128">
+<img src="assets/logo/rushwind-icon.svg" alt="RushWind · 疾风" width="128">
 
-# RushWind · 锐风
+# RushWind · 疾风
 
 [English](./README_en.md) | **中文** | [日本語](./README_ja.md)
 
