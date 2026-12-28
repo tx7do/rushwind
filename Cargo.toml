@@ -287,7 +287,7 @@ opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "http-proto"]
 
 # Directory watching for the config file engine: the parent-dir watch
 # survives the atomic rename editors save through.
-notify = "8"
+notify = "9"
 
 # The encoding engines: object-safe serde marshaling over the
 # `rushwind-encoding` Codec contract. erased-serde gives the contract its
