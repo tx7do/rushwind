@@ -115,7 +115,7 @@ impl<T> NowOrNever for rushwind_oss::BoxFuture<'_, Result<T, StorageError>> {
         use std::task::{Context, Poll};
         let waker = futures::task::noop_waker();
         let mut cx = Context::from_waker(&waker);
-        let mut pinned = Box::pin(self);
+        let mut pinned = std::pin::pin!(self);
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(outcome) => Some(outcome),
             Poll::Pending => None,
