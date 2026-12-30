@@ -4,7 +4,7 @@
 
 # RushWind · 疾风
 
-[English](./README_en.md) | **中文** | [日本語](./README_ja.md)
+**English** | [中文](./README_cn.md) | [日本語](./README_ja.md)
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.81+-DEA584?logo=rust)](https://www.rust-lang.org/)
@@ -12,30 +12,30 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-2EA043)](https://github.com/tx7do/rushwind/pulls)
 [![CI](https://github.com/tx7do/rushwind/actions/workflows/ci.yml/badge.svg)](https://github.com/tx7do/rushwind/actions/workflows/ci.yml)
 
-**Rust 微服务框架——框架核心与全套插件，一个仓库。**
+**The Rust microservice framework — core and the full plugin fleet, in one repository.**
 
 </div>
 
 ---
 
-## RushWind 是什么
+## What RushWind is
 
-多数生态把框架和插件分仓：框架仓只管生命周期与契约，传输、存储、消息这些"插件"散落在外部仓，版本各自漂移、门禁各自为政。RushWind 二合一：**同一个 workspace 里，框架核心与全部插件域一起演进**——同一个一致性套件标准、同一条 "`cargo test` 全绿即合规" 的验收线。
+Most ecosystems split framework and plugins across repositories: the framework repo handles lifecycle and contracts, while the "plugins" — transports, storage, messaging — live in separate repos whose versions drift and whose gates differ. RushWind is two-in-one: **the framework core and every plugin domain evolve in the same workspace**, under the same conformance-suite standard and the same acceptance bar — a green `cargo test` is the definition of conformant.
 
-- **框架这一半**：生命周期编排核心 + 传输契约层 + 九个协议栈适配器（axum / WebSocket / QUIC / WebTransport / HTTP/3 / gRPC / MQTT / SSE / cron）。
-- **插件这一半**：21 个能力域——存储、向量检索、安全（认证/鉴权/密码哈希）、配置、注册中心、可观测（日志/指标/追踪/健康检查）、弹性（重试/限流/熔断）、缓存、分布式锁、消息、事务、任务队列、编码、脚本、AI、对象存储。
+- **The framework half**: a lifecycle-orchestration core + the transport contract layer + nine protocol-stack adapters (axum / WebSocket / QUIC / WebTransport / HTTP/3 / gRPC / MQTT / SSE / cron).
+- **The plugin half**: 21 capability domains — storage, vector retrieval, security (authn / authz / password hashing), config, registry, observability (logging / metrics / tracing / health), resilience (retry / rate limiting / circuit breaking), cache, distributed locks, messaging, transactions, task queues, encoding, scripting, AI, object storage.
 
-二合一不等于全家桶——单仓是开发视图，不是链接视图：你不用的引擎不会进你的依赖树，域与域之间只通过契约 crate 相连。核心依旧不含日志、不含注册中心、不含配置中心：那些是积木，不是底板。
+Two-in-one does not mean batteries-included — the single repo is a development view, not a link view: engines you don't use never enter your dependency tree, and domains connect only through their contract crates. The core still contains no logging, no registry, no config center: those are bricks, not the baseplate.
 
-## 设计取舍
+## Design trade-offs
 
-框架核心只做一件事：**可靠的多服务器生命周期编排**——并发启动、级联停机、分阶段限时、结果观察。契约先行：每个能力域都是一份契约 crate，每个具体引擎、每个协议栈都是独立的适配器 crate，由使用者按需拼装。
+The framework core does exactly one thing: **reliable multi-server lifecycle orchestration** — concurrent startup, cascading shutdown, per-phase time budgets, observable outcomes. Contracts first: every capability domain is a contract crate; every concrete engine and every protocol stack is a separate adapter crate that the user snaps in as needed.
 
-一切按 Rust 的所有权、取消与错误模型原生设计；契约语义与预算、停机行为的规范细节见 [docs/architecture.md](./docs/architecture.md)，live 服务器验证的方法论与九服务器矩阵见 [docs/live-verification.md](./docs/live-verification.md)。数据访问层是同一思路的延伸：`rushwind-storage` 用一套 Repository 契约驾驭多种存储引擎——每引擎一个适配器 crate，按需引入。
+Everything is designed native to Rust's ownership, cancellation, and error models; normative details of contract semantics, budgets, and shutdown behavior live in [docs/architecture.md](./docs/architecture.md) (Chinese). The data-access layer follows the same idea: `rushwind-storage` drives many storage engines with one Repository contract — one adapter crate per engine, pulled in as needed.
 
-## 快速开始
+## Quick start
 
-依赖四个 crate：`rushwind-core`、`rushwind-transport`、`rushwind-transport-axum`、`rushwind-http`（外加 tokio 与 axum）。下面是最小的 HTTP 服务示例，带统一中间件栈：
+Four crates are needed: `rushwind-core`, `rushwind-transport`, `rushwind-transport-axum`, `rushwind-http` (plus tokio and axum). The smallest HTTP service, with the unified middleware stack, looks like this:
 
 ```rust
 use std::net::SocketAddr;
@@ -51,14 +51,14 @@ use rushwind_transport_axum::AxumServer;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // HttpEdge：默认请求中间件栈（panic 恢复 / 请求 ID / 访问日志）
+    // HttpEdge: the default request middleware stack (panic recovery / request id / access log)
     let router = HttpEdge::new().wrap(
         Router::new().route("/hello", get(|| async { "hello rushwind" })),
     );
     let server = AxumServer::new(SocketAddr::from(([127, 0, 0, 1], 0)), router)?;
     println!("listening on {}", server.endpoint()?);
 
-    // App：编排者——并发启动、级联停机、每阶段独立预算
+    // App: the orchestrator — concurrent startup, cascading shutdown, per-phase budgets
     let app = App::builder()
         .name("hello-rushwind")
         .version("0.1.0")
@@ -66,333 +66,334 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .stop_timeout(Duration::from_secs(5))
         .build();
 
-    // Ctrl+C / SIGTERM / app.stop() 都走到体面停机
+    // Ctrl+C / SIGTERM / app.stop() all land in a graceful shutdown
     app.run(StopSignal::new()).await?;
     Ok(())
 }
 ```
 
-完整走法（含生命周期三原语 `Server` / `StopSignal` / `App` 的解释）见教程 [01 · 生命周期与第一个服务](./docs/tutorials/01-hello-rushwind.md)，全系列 14 章见 [docs/tutorials](./docs/tutorials/README.md)。可运行的完整示例见 [examples/](./examples)。项目长大后无需手写装配：`rushwind-bootstrap` 把各域引擎、HTTP 服务器与 cron 传输从一份 YAML 装配进单一生命周期（教程 [02 · 装配器与配置](./docs/tutorials/02-bootstrap-and-config.md)，完整示例 [`examples/bootstrap-demo`](./examples/bootstrap-demo)）。
+The full walkthrough (including the three lifecycle primitives `Server` / `StopSignal` / `App`) is tutorial [01 · Lifecycle and the first service](./docs/tutorials/01-hello-rushwind.md) (Chinese); the whole 14-chapter series is at [docs/tutorials](./docs/tutorials/README.md). Runnable examples live in [examples/](./examples). As the project grows there is no hand-written assembly: `rushwind-bootstrap` assembles every domain's engines, the HTTP server, and the cron transport from one YAML into a single lifecycle (tutorial [02 · The assembler and configuration](./docs/tutorials/02-bootstrap-and-config.md) (Chinese), full example [`examples/bootstrap-demo`](./examples/bootstrap-demo)).
 
-## 实例与生态
+## Reference implementations and ecosystem
 
-框架之外的三个官方仓，构成 RushWind 的开发链。单体与微服务两种部署形态，各有一个从零可跑的参考实现：
+Three official repositories beyond the framework form the RushWind development chain. The two deployment shapes — monolith and microservices — each have a runnable-from-zero reference implementation:
 
-| 仓库 | 定位 |
+| Repository | Role |
 |:---|:---|
-| [rushwind-toolkit](https://github.com/tx7do/rushwind-toolkit) | 生态工具箱：`rush` CLI + `rush-gen` 核心库——领域实体后端全链生成、数据库内省反推实体规格、前端 CRUD 页面生成、项目脚手架（memory/sqlite/postgres 三变体）、契约清单校验、差分台架 |
-| [rushwind-admin](https://github.com/tx7do/rushwind-admin) | 单体的实现实例：契约驱动的企业级管理后台——单体后端（REST + SSE）对接 Vue3 Vben / Vue3 Element Plus / React19 三套前端，多租户 RBAC、审计留存、TOTP MFA 等保 2.0 合规 |
-| [rushwind-cms](https://github.com/tx7do/rushwind-cms) | 最简的 3 服务微服务实现实例：Rust 全栈 Headless CMS——core-service（领域层，gRPC 对内）+ admin / app 两个 BFF（REST + SSE 对外），同一 proto 契约同时产出 REST 与 gRPC 两面 |
+| [rushwind-toolkit](https://github.com/tx7do/rushwind-toolkit) | The ecosystem toolbox: the `rush` CLI + the `rush-gen` core library — full-chain domain-entity backend generation, database introspection that reverse-derives entity specs, frontend CRUD page generation, project scaffolding (memory/sqlite/postgres variants), contract manifest verification, differential testbeds |
+| [rushwind-admin](https://github.com/tx7do/rushwind-admin) | The monolith reference implementation: a contract-driven enterprise admin backend — a single backend (REST + SSE) serving three frontends (Vue3 Vben / Vue3 Element Plus / React19), with multi-tenant RBAC, audit retention, TOTP MFA, and MLPS 2.0 compliance |
+| [rushwind-cms](https://github.com/tx7do/rushwind-cms) | The minimal three-service microservice reference implementation: a Rust full-stack headless CMS — core-service (the domain layer, gRPC inward) + the admin / app BFFs (REST + SSE outward), one proto contract producing both the REST and gRPC faces |
 
-## 仓库布局
+## Repository layout
 
-前两节是框架（编排 + 传输契约 + HTTP 面），其后是插件域——每个域一份契约 crate + 按需引入的引擎矩阵，各自过一致性套件。
+The first two sections are the framework (orchestration + transport contracts + the HTTP face); everything after is a plugin domain — one contract crate per domain + an engine matrix pulled in as needed, each passing the conformance suite.
 
-### 核心与传输
+### Core and transports
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-core` | 生命周期编排：并发启动、级联停机、分阶段限时、结果观察 |
-| `crates/rushwind-transport` | 契约层：`Server` trait、`StopSignal`、`Instance`、`ServerError` |
-| `crates/rushwind-transport-axum` | axum 适配器：`Router` 接入生命周期，优雅停机映射见架构文档 |
-| `crates/rushwind-transport-ws` | WS 会话路由构建器：门链 + 准入策略 + 会话停机总线，契约见会话中间件文档 [session-middleware.md](./docs/session-middleware.md) |
-| `crates/rushwind-transport-tcp` | 裸 TCP 传输：accept 时刻门链 + 总帽/per-remote 帽原子双检，字节预算如实记 N/A（引擎不碰读路径，TCP 流控即预算），会话类型 = 原生 TcpStream |
-| `crates/rushwind-transport-quic` | QUIC 适配器：quinn 接受循环接入生命周期，全套会话链（对端地址准入、按远端 IP 会话配额）；`stop()` 为真实释放（Endpoint::close） |
-| `crates/rushwind-transport-webtransport` | WebTransport 适配器：wtransport 端点接入生命周期，全套会话链（会话请求时刻的 HTTP 族门链、原子准入、握手截止），`stop()` 为真实释放 |
-| `crates/rushwind-transport-h3` | HTTP/3 适配器：h3/h3-quinn 请求服务接入生命周期，请求时刻门链（拒绝映射为状态响应）与连接级原子准入，`stop()` 为真实释放 |
-| `crates/rushwind-transport-grpc` | gRPC 传输：tonic 0.14 服务调用方提供的 `Routes`（proto-build 的 tonic generator 编译域服务，部署覆写 stub），监听器构造期急切绑定、优雅排水随停机信号，端点 `grpc://host:port` |
-| `crates/rushwind-transport-mqtt` | MQTT 消费桥：订阅外部 broker（每订阅 handler 注册 + 规范通配分发），重连退避 + 订阅重建，串行泵入 handler |
-| `crates/rushwind-transport-sse` | SSE 通知传输：`/events` 线契约（CORS 预检、三源 token、401 纯文本错误行、反跨用户流检查、按用户过滤广播流）+ 进程内 Hub + bootstrap 工厂，授权经 `Gate` trait 插拔 |
-| `crates/rushwind-transport-cron` | cron 传输：分钟对齐的周期调度器接入 `Server` 生命周期，cron 表达式命中整分即触发注册的作业 |
+| `crates/rushwind-core` | Lifecycle orchestration: concurrent startup, cascading shutdown, per-phase time budgets, observable outcomes |
+| `crates/rushwind-transport` | Contract layer: the `Server` trait, `StopSignal`, `Instance`, `ServerError` |
+| `crates/rushwind-transport-axum` | axum adapter: plugs a `Router` into the lifecycle; graceful-shutdown mapping in the architecture doc |
+| `crates/rushwind-transport-ws` | WS session router builder: gate chain + admission policy + session shutdown bus; contract in [session-middleware.md](./docs/session-middleware.md) (Chinese) |
+| `crates/rushwind-transport-tcp` | Bare TCP transport: gate chain at accept time + atomic dual-check of the total cap and the per-remote cap; byte budgets are honestly recorded as N/A (the engine never touches the read path — TCP flow control is the budget), session type = native TcpStream |
+| `crates/rushwind-transport-quic` | QUIC adapter: quinn accept loop in the lifecycle, full session chain (peer-address admission, per-remote-IP session quota); `stop()` is a real release (Endpoint::close) |
+| `crates/rushwind-transport-webtransport` | WebTransport adapter: wtransport endpoint in the lifecycle, full session chain (HTTP-family gate chain at session request time, atomic admission, handshake deadline); `stop()` is a real release |
+| `crates/rushwind-transport-h3` | HTTP/3 adapter: h3/h3-quinn request service in the lifecycle, gate chain at request time (refusal maps to a status response) and connection-level atomic admission; `stop()` is a real release |
+| `crates/rushwind-transport-grpc` | gRPC transport: tonic 0.14 serving caller-supplied `Routes` (proto-build's tonic generator compiles domain services; the deployment overrides stubs), eager bind at listener construction, graceful drain on the stop signal, endpoint `grpc://host:port` |
+| `crates/rushwind-transport-mqtt` | MQTT consumption bridge: subscribes to an external broker (per-subscription handler registration + canonical wildcard dispatch), reconnect backoff + subscription rebuild, serial pump into the handler |
+| `crates/rushwind-transport-sse` | SSE notification transport: the `/events` wire contract (CORS preflight, three-source token, 401 plain-text error line, anti-cross-user stream check, per-user filtered broadcast stream) + in-process Hub + bootstrap factory; authorization pluggable via the `Gate` trait |
+| `crates/rushwind-transport-cron` | cron transport: a minute-aligned periodic scheduler inside the `Server` lifecycle, firing registered jobs whenever their cron spec matches the wall clock |
 
-### HTTP 面
+### HTTP face
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-http` | HTTP 边缘：gRPC 对齐的错误信封 `HttpError`——code/reason/message/details，`AuthnError`/`StorageError` 内置转换；请求中间件栈 recovery / request-id / logging / CORS / timeout 与 `HttpEdge` 装配器；`with_authn` / `with_authorization` 把认证鉴权契约接上 axum 路由，`Authenticated` 提取器；feature 门控的 `/healthz`+`/readyz` 与 `/metrics` 挂载，设计见 [docs/http-edge.md](./docs/http-edge.md) |
-| `crates/rushwind-http-binding` | proto-HTTP 线格式契约（由调用方提供描述符池）：表单绑定器（点路径、两种字段名拼写、map/list/oneof 结构、周知叶子白名单）、Content-Type codec 解析、认证前 bind 层、protojson 响应 codec、每路由生命周期尾部、四字段状态错误信封 |
-| `crates/rushwind-gen-http` | 描述符驱动的 proto-HTTP 路由面代码生成器：每 binding 路由表 + 表单绑定计划、(package, reason)→HTTP 状态码错误表、每 service 一个 trait + 空占位实现、public/gated 挂载发射器 |
-| `crates/rushwind-proto-build` | 契约构建引擎（build-dep）：buf 注释闭包（选项字节保真）+ protox 类型面过滤 + prost/pbjson（可选 tonic）+ gen-http face 发射（字节级子闭包切片），部署 build.rs 缩为配置 |
-| `crates/rushwind-redact` | 静态响应脱敏：`(redact.v1)` 选项 fail-closed 编译成计划，序列化前原地改写动态消息（mask/email/固定值/element 嵌套/method_skip），语义锚定 protoc-gen-go-redact 的生成物 |
+| `crates/rushwind-http` | HTTP edge: the gRPC-aligned error envelope `HttpError` — code/reason/message/details, with built-in `AuthnError`/`StorageError` conversions; the request middleware stack (recovery / request-id / logging / CORS / timeout) and the `HttpEdge` assembler; `with_authn` / `with_authorization` wire the authn/authz contracts onto axum routes, with the `Authenticated` extractor; feature-gated `/healthz`+`/readyz` and `/metrics` mounts — design in [docs/http-edge.md](./docs/http-edge.md) (Chinese) |
+| `crates/rushwind-http-binding` | proto-HTTP wire-format contract (caller supplies the descriptor pool): form binder (dot paths, two field-name spellings, map/list/oneof structure, well-known leaf whitelist), Content-Type codec resolution, pre-authn bind layer, protojson response codec, per-route lifecycle tail, four-field status error envelope |
+| `crates/rushwind-gen-http` | Descriptor-driven proto-HTTP route-surface code generator: per-binding route table + form binding plan, (package, reason)→HTTP status error table, one trait + empty placeholder impl per service, public/gated mount emitters |
+| `crates/rushwind-proto-build` | Contract build engine (build-dep): buf comment closure (option byte fidelity) + protox type-surface filtering + prost/pbjson (optional tonic) + gen-http face emission (byte-level sub-closure slicing); a deployment's build.rs shrinks to configuration |
+| `crates/rushwind-redact` | Static response redaction: `(redact.v1)` options compile fail-closed into a plan; dynamic messages are rewritten in place before serialization (mask/email/fixed value/element nesting/method_skip), semantically anchored to protoc-gen-go-redact output |
 
-### 存储域
+### Storage domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-storage` | 存储契约：`Repository` trait、三种分页（Page/Offset/Token）、过滤器树、Viewer 五级租户、FieldMask、审计钩子 |
-| `crates/rushwind-storage-memory` | 内存参考引擎：过滤器/排序/游标的语义基准，零依赖 |
-| `crates/rushwind-storage-seaorm` | SeaORM 引擎：SQLite/PostgreSQL/MySQL 三后端同启，三方言 SQL 快照钉死渲染，SQLite 过一致性套件，live 套件跑 CI 容器 |
-| `crates/rushwind-storage-seaorm-support` | 类型化实体服务桥：`PagingRequest` select 装配（query 语法过滤/orderBy/三态切片、按列型绑定）、SeaORM 失败→信封、实体时间↔proto Timestamp |
-| `crates/rushwind-storage-seaorm-migration` | SeaORM 服务的 schema 迁移机械：从实体定义生成建表语句，以带追踪的 sea-orm-migration 应用 |
-| `crates/rushwind-storage-mongodb` | MongoDB 引擎：FilterExpr→BSON 翻译离线单测，LIKE 族编译为转义正则，live 套件跑 CI 容器 |
-| `crates/rushwind-storage-elasticsearch` | Elasticsearch 引擎：REST + refresh-on-write，`.keyword` 精确匹配，bulk 原子批写 |
-| `crates/rushwind-storage-opensearch` | OpenSearch 引擎：ES 线格式薄复用（wire 兼容） |
-| `crates/rushwind-storage-cassandra` | Cassandra 引擎：bucket 固定分区 + 契约求值器过滤，LWT 原子批写 |
-| `crates/rushwind-storage-influxdb` | InfluxDB 引擎：measurement 即表，id 为 series tag，InfluxQL 删除 |
-| `crates/rushwind-storage-clickhouse` | ClickHouse 引擎：SQL over HTTP，mutations_sync 读己之写，探针式冲突检测 |
-| `crates/rushwind-storage-cache` | Cache-Aside 装饰器：SingleFlight 合并击穿、缓存键含 viewer 作用域、generation 防陈旧回填 |
-| `crates/rushwind-storage-soft-delete` | 软删除装饰器：墓碑写入、全读路径过滤、restore/purge，引擎无关 |
-| `crates/rushwind-storage-observe` | 观测装饰器：每调用一个 `tracing` span（table/op/outcome），OTel 导出交由 subscriber 选型 |
-| `crates/rushwind-storage-tree` | 树形查询：children/roots/ancestors/subtree，契约级遍历 + 环检测，任意引擎可用 |
-| `crates/rushwind-storage-proto` | proto 契约线格式：`proto/rushwind/storage/v1/query.proto` 生成（prost + pbjson），29 操作符映射 + AIP 文本解析 |
-| `crates/rushwind-storage-macros` | `ToRecord`/`FromRecord` derive 宏：DTO↔Record 映射编译期生成；标量族加宽、`#[record(as_text)]` 枚举、`#[record(with = "…")]` 自定义转换、`#[record(rename)]` 列名 |
-| `crates/rushwind-storage-axum` | HTTP 端点层：任意 Repository 挂成 CRUD 路由，列表查询双入口（protojson `q` / AIP `filter`），viewer 钩子收口租户 |
+| `crates/rushwind-storage` | Storage contract: the `Repository` trait, three pagination modes (Page/Offset/Token), filter trees, the five-level Viewer tenancy model, FieldMask, audit hooks |
+| `crates/rushwind-storage-memory` | In-memory reference engine: the semantic baseline for filters/sorting/cursors, zero dependencies |
+| `crates/rushwind-storage-seaorm` | SeaORM engine: SQLite/PostgreSQL/MySQL backends all enabled, three-dialect SQL snapshots pin rendering, SQLite passes the conformance suite, the live suite runs in CI containers |
+| `crates/rushwind-storage-seaorm-support` | Typed entity-service bridge: `PagingRequest` select assembly (query-syntax filtering/orderBy/three-state slicing, column-type-aware binding), SeaORM failure→envelope, entity time↔proto Timestamp |
+| `crates/rushwind-storage-seaorm-migration` | Schema-migration machinery for SeaORM services: create-table statements derived from entity definitions, applied as tracked sea-orm-migration migrations |
+| `crates/rushwind-storage-mongodb` | MongoDB engine: FilterExpr→BSON translation unit-tested offline, LIKE family compiled to escaped regexes, live suite in a CI container |
+| `crates/rushwind-storage-elasticsearch` | Elasticsearch engine: REST + refresh-on-write, `.keyword` exact matching, atomic bulk writes |
+| `crates/rushwind-storage-opensearch` | OpenSearch engine: thin reuse of the ES wire format (wire-compatible) |
+| `crates/rushwind-storage-cassandra` | Cassandra engine: bucket-pinned partitions + contract-side evaluator filtering, LWT atomic batch writes |
+| `crates/rushwind-storage-influxdb` | InfluxDB engine: measurement as table, id as a series tag, InfluxQL deletes |
+| `crates/rushwind-storage-clickhouse` | ClickHouse engine: SQL over HTTP, mutations_sync for read-your-writes, probe-based conflict detection |
+| `crates/rushwind-storage-cache` | Cache-aside decorator: SingleFlight stampede merging, cache keys carry viewer scope, generation guards against stale backfill |
+| `crates/rushwind-storage-soft-delete` | Soft-delete decorator: tombstone writes, filtered on every read path, restore/purge, engine-agnostic |
+| `crates/rushwind-storage-observe` | Observability decorator: one `tracing` span per call (table/op/outcome); OTel export is the subscriber's choice |
+| `crates/rushwind-storage-tree` | Tree queries: children/roots/ancestors/subtree, contract-level traversal + cycle detection, works with any engine |
+| `crates/rushwind-storage-proto` | proto wire contract: generated from `proto/rushwind/storage/v1/query.proto` (prost + pbjson), 29-operator mapping + AIP text parsing |
+| `crates/rushwind-storage-macros` | `ToRecord`/`FromRecord` derive macros: DTO↔Record mapping generated at compile time; scalar widening, `#[record(as_text)]` enums, `#[record(with = "…")]` custom conversions, `#[record(rename)]` column names |
+| `crates/rushwind-storage-axum` | HTTP endpoint layer: mount any Repository as CRUD routes, dual list-query entry points (protojson `q` / AIP `filter`), viewer hooks close the tenancy loop |
 
-### 向量检索域
+### Vector retrieval domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-vector` | 向量检索契约（RAG/语义检索）：统一 `VectorQuery`、score 恒为越大越相似（余弦 `1−d`/L2 `1/(1+d)`/点积原值）、TopK 非分页、维度纪律、pgvector 文本编解码——纯类型与纯函数 |
-| `crates/rushwind-vector-memory` | 内存参考引擎：暴力 top-k + 维度固定/拒绝，外部引擎适配器的语义基准，附 criterion benchmark（搜索成本基线） |
-| `crates/rushwind-vector-qdrant` | Qdrant 引擎：REST 上手写 reqwest 无 SDK——按 metric 后缀的命名向量（`{field}__cosine/euclidean/dot`，服务端 top-k 对每个契约 metric 都正确，代价 3× 存储；既有的裸字段单 metric 集合走单 metric 模式）、维度纪律读服务端配置、自由字符串 id 经确定性 SHA-1→UUID 映射 + payload 回带原 id |
-| `crates/rushwind-vector-milvus` | Milvus 引擎：v2 RESTful 手写 reqwest——metric 后缀三集合（服务端 top-k 对每个契约 metric 正确）、维度纪律读 describe、listCollections 扫描式跨字段删除 |
-| `crates/rushwind-vector-weaviate` | Weaviate 引擎：REST batch + GraphQL nearVector 手写 reqwest——metric 后缀三类（CamelCase 净化）、引擎侧维度注册表（Weaviate schema 不报维度）、dot 面如实声明为保序余弦面 |
-| `crates/rushwind-vector-neo4j` | Neo4j 引擎：HTTP 事务 Cypher 手写 reqwest——metric 后缀三标签 + 向量索引（服务端钉维度、错误 prose 映射 typed 失配）、kNN 查询、标签注册表跨字段删除；cosine 相似度直通/dot 原始积直通 |
+| `crates/rushwind-vector` | Vector retrieval contract (RAG / semantic search): unified `VectorQuery`, score is always higher-is-similar (cosine `1−d` / L2 `1/(1+d)` / raw dot product), non-paginated TopK, dimension discipline, pgvector text codec — pure types and pure functions |
+| `crates/rushwind-vector-memory` | In-memory reference engine: brute-force top-k + dimension pinning/refusal, the semantic baseline for external engine adapters, with a criterion benchmark (the search-cost baseline) |
+| `crates/rushwind-vector-qdrant` | Qdrant engine: hand-written reqwest REST, no SDK — metric-suffixed named vectors (`{field}__cosine/euclidean/dot`, so server-side top-k is correct for every contract metric at a documented 3× storage cost; existing bare-field single-metric collections run in single-metric mode), dimension discipline read from server config, free-string ids via deterministic SHA-1→UUID mapping with the original id carried back in the payload |
+| `crates/rushwind-vector-milvus` | Milvus engine: hand-written reqwest over the v2 RESTful API — three metric-suffixed collections (server-side top-k correct for every contract metric), dimension discipline from describe, cross-field deletes via a listCollections prefix scan |
+| `crates/rushwind-vector-weaviate` | Weaviate engine: hand-written reqwest over REST batch + GraphQL nearVector — three metric-suffixed classes (CamelCase sanitization), an engine-side dimension registry (Weaviate's schema reports no dimensions), the dot face honestly declared as the order-preserving cosine face |
+| `crates/rushwind-vector-neo4j` | Neo4j engine: hand-written reqwest over HTTP-transaction Cypher — three metric-suffixed labels + vector indexes (dimensions pinned server-side, error prose mapped to the typed mismatch), kNN queries, label-registry cross-field deletes; cosine similarity and raw dot product pass through |
 
-### 安全域
+### Security domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-authn` | 认证契约：`Authenticator` trait（提取/验证两半）、`AuthClaims` 声明包、错误分类学、`AuthenticationGate` 门链接入层，见 [docs/security-authn-authz.md](./docs/security-authn-authz.md) |
-| `crates/rushwind-authn-apikey` | API-key 引擎：静态 key 集 / 每键 claims / 验证回调 |
-| `crates/rushwind-authn-basicauth` | Basic-Auth 引擎：RFC 7617 凭证对静态用户表或验证回调 |
-| `crates/rushwind-authn-hmac` | HMAC 引擎：keyID.timestamp.signature 签名校验，时钟偏移窗口 |
-| `crates/rushwind-authn-jwt` | JWT 引擎：HS/RS/PS/ES/EdDSA 族的铸造与验证 |
-| `crates/rushwind-authn-oidc` | OpenID Connect 引擎：discovery + JWKS 构造期拉取并按 kid 缓存，验证本地同步（门链可用），refresh 显式/后台任务，iss/aud/exp 严格钉死，minting 拒绝 |
-| `crates/rushwind-authn-noop` | Noop 引擎：全放行、铸造空凭证 |
-| `crates/rushwind-authn-presharedkey` | 预共享 key 引擎：集合成员校验、铸造为随机抽取 |
-| `crates/rushwind-authn-session` | 会话引擎：不透明会话 ID + 可插拔 SessionStore |
-| `crates/rushwind-authn-gate` | 门会话阶段：`AccessTokenChecker` 契约（Redis 白名单/黑名单）与 authenticate-then-check 阶段头，trace-id 解析、未验签 bearer 嗅探；信封渲染留部署侧错误表 |
-| `crates/rushwind-authz` | 鉴权契约：`Engine` trait（单裁决 + 三批量过滤）、Subject/Action/Resource/Project 模型、策略 JSON 互通，见 [docs/security-authn-authz.md](./docs/security-authn-authz.md) |
-| `crates/rushwind-authz-acl` | ACL 引擎：有序 allow/deny 规则 + 通配匹配，默认拒绝、拒绝优先 |
-| `crates/rushwind-authz-rbac` | RBAC 引擎：角色→权限、用户→角色双表，传递继承带环检测 |
-| `crates/rushwind-authz-noop` | Noop 引擎：单裁决全通过、批量过滤全空 |
-| `crates/rushwind-password` | 密码哈希契约：`PasswordHasher` 一脸包 PHC 字符串——验证由存量哈希内嵌参数驱动，`needs_rehash` 是升级闭环的另一半 |
-| `crates/rushwind-password-argon2` | Argon2id 引擎：OWASP 默认成本（m=19456,t=2,p=1），遗留面（argon2i/v16）验证通过但读作待升级 |
-| `crates/rushwind-password-bcrypt` | bcrypt 引擎：MCF 串 + 常数时间验证，72 字节截断是算法本身行为（文档与钉子都说实话） |
-| `crates/rushwind-password-scrypt` | scrypt 引擎：OWASP 默认（ln=17,r=8,p=1），存量哈希内嵌 ln/r/p 驱动验证 |
-| `crates/rushwind-password-pbkdf2` | PBKDF2-HMAC-SHA256 引擎：OWASP 默认 60 万轮，SHA-512 验证放行、SHA-1 拒为 InvalidHash |
+| `crates/rushwind-authn` | Authentication contract: the `Authenticator` trait (extract/verify halves), the `AuthClaims` claim bundle, an error taxonomy, the `AuthenticationGate` chain admission layer — see [docs/security-authn-authz.md](./docs/security-authn-authz.md) (Chinese) |
+| `crates/rushwind-authn-apikey` | API-key engine: static key set / per-key claims / verification callback |
+| `crates/rushwind-authn-basicauth` | Basic-Auth engine: RFC 7617 credentials against a static user table or a verification callback |
+| `crates/rushwind-authn-hmac` | HMAC engine: keyID.timestamp.signature verification with a clock-skew window |
+| `crates/rushwind-authn-jwt` | JWT engine: minting and verification across the HS/RS/PS/ES/EdDSA families |
+| `crates/rushwind-authn-oidc` | OpenID Connect engine: discovery + JWKS fetched at construction and cached per kid, verification local and synchronous (chain-eligible), refresh explicit or as a background task, iss/aud/exp strictly pinned, minting refused |
+| `crates/rushwind-authn-noop` | Noop engine: admits everything, mints empty credentials |
+| `crates/rushwind-authn-presharedkey` | Pre-shared-key engine: set-membership verification, minting as random draw |
+| `crates/rushwind-authn-session` | Session engine: opaque session IDs + a pluggable SessionStore |
+| `crates/rushwind-authn-gate` | Gate session stage: the `AccessTokenChecker` contract (Redis allowlist/blocklist) and the authenticate-then-check stage head, trace-id parsing, unsigned bearer sniffing; envelope rendering stays on the deployment's error table |
+| `crates/rushwind-authz` | Authorization contract: the `Engine` trait (single decision + three batch filters), the Subject/Action/Resource/Project model, policy JSON interop — see [docs/security-authn-authz.md](./docs/security-authn-authz.md) (Chinese) |
+| `crates/rushwind-authz-acl` | ACL engine: ordered allow/deny rules + wildcard matching, default deny, deny wins |
+| `crates/rushwind-authz-rbac` | RBAC engine: role→permission and user→role tables, transitive inheritance with cycle detection |
+| `crates/rushwind-authz-noop` | Noop engine: single decisions always pass, batch filters always empty |
+| `crates/rushwind-password` | Password hashing contract: `PasswordHasher` in one PHC-string face — verification is driven by the parameters embedded in the existing hash, and `needs_rehash` is the other half of the upgrade loop |
+| `crates/rushwind-password-argon2` | Argon2id engine: OWASP default cost (m=19456,t=2,p=1); the legacy face (argon2i/v16) verifies but reads as needing rehash |
+| `crates/rushwind-password-bcrypt` | bcrypt engine: MCF string + constant-time verification; the 72-byte truncation is the algorithm's own behavior (docs and tests both say so honestly) |
+| `crates/rushwind-password-scrypt` | scrypt engine: OWASP defaults (ln=17,r=8,p=1); existing hashes' embedded ln/r/p drive verification |
+| `crates/rushwind-password-pbkdf2` | PBKDF2-HMAC-SHA256 engine: OWASP default 600k rounds; SHA-512 verification allowed, SHA-1 refused as InvalidHash |
 
-### 配置域
+### Config domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-config` | 配置源契约：`Source` trait（load + 可选 watch/watch_value 能力默认方法）、`SignalStream`/`ValueStream` 流契约、`FallbackSource` 优先级合成（首答胜出 + 有效值变更流合并，无任务边界） |
-| `crates/rushwind-config-env` | 环境变量引擎：默认键 + 前缀解析，未设变量为"缺席"而非错误 |
-| `crates/rushwind-config-file` | 文件引擎：整文件读取 + 父目录监视（编辑器原子重命名安全），事件突发合并、陈旧值内容抑制，流 Drop 即停 |
-| `crates/rushwind-config-http` | HTTP 配置源：URL 即键的 GET + 轮询 ValueWatcher |
-| `crates/rushwind-config-etcd` | etcd 配置源：按键 GET + 原生 Watch，signal/push 双模式 |
-| `crates/rushwind-config-consul` | Consul KV 配置源：按键 GET + blocking query 的 push 式 watch |
-| `crates/rushwind-config-embedded` | 编译期嵌入源：`include_bytes!`/`include_str!` 喂进的静态键→字节树，零 I/O、不可 watch（链接期即定） |
-| `crates/rushwind-config-apollo` | Apollo 配置源：configs REST 读（canonical JSON、404=缺席）+ notifications/v2 长轮询 watch，手写 reqwest 无 SDK |
-| `crates/rushwind-config-nacos` | Nacos 配置源：v1 cs/configs REST 读（原文直传、404=缺席、可选 tenant/accessToken）+ 轮询 watch，手写 reqwest 无 SDK |
-| `crates/rushwind-config-kubernetes` | Kubernetes ConfigMap 配置源：v1 configmaps REST 读（canonical key-sorted JSON、404=缺席、可选 namespace/bearer token）+ 轮询 watch，手写 reqwest 无 SDK |
+| `crates/rushwind-config` | Config source contract: the `Source` trait (load + optional watch/watch_value capability defaults), the `SignalStream`/`ValueStream` stream contracts, `FallbackSource` priority composition (first answer wins + merged effective-value change stream, no task boundary) |
+| `crates/rushwind-config-env` | Environment variable engine: default keys + prefix parsing; unset variables are "absent", not errors |
+| `crates/rushwind-config-file` | File engine: whole-file reads + parent-directory watching (safe against editors' atomic renames), event-burst merging, stale-content suppression, stream stops on Drop |
+| `crates/rushwind-config-http` | HTTP config source: GET where the URL is the key + a polling ValueWatcher |
+| `crates/rushwind-config-etcd` | etcd config source: GET by key + native Watch, signal/push dual mode |
+| `crates/rushwind-config-consul` | Consul KV config source: GET by key + push-style watch via blocking queries |
+| `crates/rushwind-config-embedded` | Compile-time embedded source: a static key→bytes tree fed by `include_bytes!`/`include_str!`, zero I/O, not watchable (fixed at link time) |
+| `crates/rushwind-config-apollo` | Apollo config source: configs REST reads (canonical JSON, 404 = absent) + notifications/v2 long-polling watch, hand-written reqwest, no SDK |
+| `crates/rushwind-config-nacos` | Nacos config source: v1 cs/configs REST reads (payload passthrough, 404 = absent, optional tenant/accessToken) + polling watch, hand-written reqwest, no SDK |
+| `crates/rushwind-config-kubernetes` | Kubernetes ConfigMap config source: v1 configmaps REST reads (canonical key-sorted JSON, 404 = absent, optional namespace/bearer token) + polling watch, hand-written reqwest, no SDK |
 
-### 注册中心域
+### Registry domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-registry` | 注册中心契约：`Registrar` + `Discovery` 双 trait，键布局/线格式以 golden 测试字节级钉死 |
-| `crates/rushwind-registry-etcd` | etcd 适配器：注册 + 发现，租约 TTL + 自愈 keepalive，句柄 Drop 回退过期；live 套件（CI etcd 容器）钉死互操作 |
-| `crates/rushwind-registry-consul` | Consul 适配器：agent HTTP API 上的注册与发现 |
-| `crates/rushwind-registry-eureka` | Eureka 适配器：eureka v2 REST API 上的注册与发现 |
-| `crates/rushwind-registry-kubernetes` | Kubernetes 适配器：kube 客户端的 in-cluster pod 标签注册 + pod watch 发现 |
-| `crates/rushwind-registry-nacos` | Nacos 适配器：nacos-sdk naming 客户端上的注册与发现 |
-| `crates/rushwind-registry-polaris` | Polaris 适配器：polaris v1 HTTP 客户端 API 上的注册与发现 |
-| `crates/rushwind-registry-servicecomb` | ServiceComb 服务中心适配器：v4 注册 API 上的注册、心跳与 WebSocket watch |
-| `crates/rushwind-registry-zookeeper` | ZooKeeper 适配器：ZooKeeper 协议上的注册与发现 |
+| `crates/rushwind-registry` | Registry contract: the `Registrar` + `Discovery` trait pair, key layout / wire format pinned byte-level by golden tests |
+| `crates/rushwind-registry-etcd` | etcd adapter: register + discover, lease TTL + self-healing keepalive, handle Drop falls back to expiry; the live suite (CI etcd container) pins interoperability |
+| `crates/rushwind-registry-consul` | Consul adapter: registration and discovery over the agent HTTP API |
+| `crates/rushwind-registry-eureka` | Eureka adapter: registration and discovery over the eureka v2 REST API |
+| `crates/rushwind-registry-kubernetes` | Kubernetes adapter: in-cluster pod-label registration + pod-watch discovery over the kube client |
+| `crates/rushwind-registry-nacos` | Nacos adapter: registration and discovery over the nacos-sdk naming client |
+| `crates/rushwind-registry-polaris` | Polaris adapter: registration and discovery over the polaris v1 HTTP client API |
+| `crates/rushwind-registry-servicecomb` | ServiceComb center adapter: registration, heartbeats, and WebSocket watch over the v4 registration API |
+| `crates/rushwind-registry-zookeeper` | ZooKeeper adapter: registration and discovery over the ZooKeeper protocol |
 
-### 可观测域
+### Observability domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-logging` | 日志契约：唯一 `tracing` 订阅者骨架、`kind` 插件注册表、事件+span 字段捕获、`Logging` 生命周期（start/shutdown） |
-| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats,governor}` | 日志 sink 插件族：stdout/stderr、滚动文件、Postgres 运行日志表（自动建表）、Fluentd forward、HTTP webhook；由 bootstrap `logging-*` feature 装配 |
-| `crates/rushwind-metrics` | 指标契约：`Metrics` trait（counter 累加 / histogram 记录 / gauge 设置），标签规范化排序，记录永不失败调用方 |
-| `crates/rushwind-metrics-prometheus` | Prometheus 引擎：按名懒注册 + 每类缓存表，`encode()` 渲染文本格式挂 /metrics 路由 |
-| `crates/rushwind-metrics-otel` | OTel 引擎：OTLP 导出（gRPC/HTTP 二进制 protobuf），仪表懒创建缓存，gauge 以 up-down counter 代位 |
-| `crates/rushwind-metrics-datadog` | Datadog 引擎：手写 DogStatsD 线协议 over UDP，标签排序、采样率后缀、可选批量缓冲 |
-| `crates/rushwind-tracer` | 追踪契约：OTLP tracer-provider 装配 + W3C trace-context 载体助手 |
-| `crates/rushwind-health` | 健康检查契约：Status/Result/Checker + 每检查独立超时的聚合器 + TCP/HTTP 检查器 + axum 处理器 |
+| `crates/rushwind-logging` | Logging contract: the one `tracing` subscriber skeleton, a `kind`-keyed plugin registry, event+span field capture, and the `Logging` lifecycle (start/shutdown) |
+| `crates/rushwind-logging-{stdout,file,database,fluent,http,syslog,loki,otlp,journald,redis,discard,memory,archive,nats,governor}` | Logging sink plugin family: stdout/stderr, rolling files, a Postgres runtime-log table (auto-created), Fluentd forward, HTTP webhooks; assembled by bootstrap's `logging-*` features |
+| `crates/rushwind-metrics` | Metrics contract: the `Metrics` trait (counter add / histogram record / gauge set), label canonical ordering, recording never fails the caller |
+| `crates/rushwind-metrics-prometheus` | Prometheus engine: lazy registration by name + per-class cache tables, `encode()` renders the text format for the /metrics route |
+| `crates/rushwind-metrics-otel` | OTel engine: OTLP export (gRPC / HTTP binary protobuf), lazy instrument cache, gauge via an up-down counter stand-in |
+| `crates/rushwind-metrics-datadog` | Datadog engine: hand-written DogStatsD wire protocol over UDP, label ordering, sample-rate suffix, optional batch buffering |
+| `crates/rushwind-tracer` | Tracing contract: OTLP tracer-provider assembly + W3C trace-context carrier helpers |
+| `crates/rushwind-health` | Health check contract: Status/Result/Checker + an aggregator with per-check timeouts + TCP/HTTP checkers + an axum handler |
 
-### 弹性域
+### Resilience domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-retry` | 可组合重试：指数退避 + 抖动、重试谓词、总超时 |
-| `crates/rushwind-ratelimit` | 限流契约：算法无关的 `Limiter` trait |
-| `crates/rushwind-ratelimit-tokenbucket` | 令牌桶引擎：按速率回填 + 突发容量，Allow/Wait/Close，时钟可注入（记账走注入钟） |
-| `crates/rushwind-ratelimit-bbr` | BBR 式自适应引擎：滑窗吞吐估计 + inflight 上限，时钟可注入（窗口旋转走注入钟） |
-| `crates/rushwind-ratelimit-slidingwindow` | 滑动窗口日志引擎：任意滑动窗内至多 `limit` 次准入，边界精确无固定窗双预算缝，日志内存以 `limit` 为界，时钟可注入 |
-| `crates/rushwind-ratelimit-leakybucket` | 漏桶（整流）引擎：背漏恒速排出、准入按 `drain_rate` 节流、空闲不攒额度（与令牌桶的突发语义相对），时钟可注入 |
-| `crates/rushwind-circuitbreaker` | 熔断契约：`State` + `CircuitBreaker` trait（Allow/MarkSuccess/MarkFailure/Execute/State/Close） |
-| `crates/rushwind-circuitbreaker-vegas` | Vegas 式引擎：延迟膨胀探测 |
-| `crates/rushwind-circuitbreaker-sres` | Google SRE 概率式引擎：以接受率优雅衰减取代硬开/硬闭 |
-| `crates/rushwind-circuitbreaker-hystrix` | Hystrix 式引擎：错误率阈值 + 睡眠窗 + 半开试探 |
+| `crates/rushwind-retry` | Composable retry: exponential backoff + jitter, retry predicates, total timeout |
+| `crates/rushwind-ratelimit` | Rate-limit contract: the algorithm-agnostic `Limiter` trait |
+| `crates/rushwind-ratelimit-tokenbucket` | Token bucket engine: rate refill + burst capacity, Allow/Wait/Close, injectable clock (accounting on the injected clock) |
+| `crates/rushwind-ratelimit-bbr` | BBR-style adaptive engine: sliding-window throughput estimate + inflight cap, injectable clock (window rotation on the injected clock) |
+| `crates/rushwind-ratelimit-slidingwindow` | Sliding-window log engine: at most `limit` admissions in any sliding window, exact boundaries with no fixed-window double-budget seam, log memory bounded by `limit`, injectable clock |
+| `crates/rushwind-ratelimit-leakybucket` | Leaky bucket (traffic shaping) engine: backlog drains at constant rate, admission throttled to `drain_rate`, idleness accrues nothing (the opposite of the token bucket's burst semantics), injectable clock |
+| `crates/rushwind-circuitbreaker` | Circuit breaker contract: `State` + the `CircuitBreaker` trait (Allow/MarkSuccess/MarkFailure/Execute/State/Close) |
+| `crates/rushwind-circuitbreaker-vegas` | Vegas-style engine: latency-inflation probing |
+| `crates/rushwind-circuitbreaker-sres` | Google SRE probabilistic engine: graceful acceptance-rate decay instead of hard open/hard closed |
+| `crates/rushwind-circuitbreaker-hystrix` | Hystrix-style engine: error-rate threshold + sleep window + half-open probe |
 
-### 缓存域
+### Cache domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-cache` | KV 缓存契约：get/set/SetNX/批量 + TTL |
-| `crates/rushwind-cache-local` | 进程内 KV 引擎：TTL 惰性过期 + 容量驱逐 |
-| `crates/rushwind-cache-redis` | Redis 引擎：GET/SET/SETNX/DEL/EXISTS + MGET 与管道批量 |
+| `crates/rushwind-cache` | KV cache contract: get/set/SetNX/batch + TTL |
+| `crates/rushwind-cache-local` | In-process KV engine: TTL lazy expiry + capacity eviction |
+| `crates/rushwind-cache-redis` | Redis engine: GET/SET/SETNX/DEL/EXISTS + MGET and pipelined batching |
 
-### 锁域
+### Lock domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-lock` | 分布式锁契约：try-once 获取 + 所有权 token + TTL 强制（无 forever-lock）+ 属主校验的 release/extend |
-| `crates/rushwind-lock-memory` | 进程内引擎：TTL 惰性过期的 map + token 校验——单进程部署与测试，语义与分布式引擎同套件 |
-| `crates/rushwind-lock-redis` | Redis 引擎：`SET NX PX` 获取 + token 比对的 Lua 原子 release/extend，live 套件走 CI redis 容器 |
+| `crates/rushwind-lock` | Distributed lock contract: try-once acquisition + ownership token + enforced TTL (no forever-lock) + owner-checked release/extend |
+| `crates/rushwind-lock-memory` | In-process engine: a TTL-lazily-expiring map + token checks — single-process deployments and tests, same suite semantics as the distributed engines |
+| `crates/rushwind-lock-redis` | Redis engine: `SET NX PX` acquisition + token-compared Lua atomic release/extend, live suite on the CI redis container |
 
-### 消息、事务与任务域
+### Messaging, transactions, and tasks
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-broker` | 消息契约：`Broker` / `Subscriber` trait、Message/Event 形状、JSON handler 助手、`AckMode::{Auto, Manual}` 与 `Event::settle_with` 双钩结算、`NackAction::{Requeue, Drop}`、`with_error_handler` 错误观察点 |
-| `crates/rushwind-broker-kafka` | Kafka 引擎：samsa 纯 Rust 协议客户端上的每 topic 生产者 + 消费组订阅（免 librdkafka C 工具链）；批量自动提交位移，无 ack 面（文档如实声明） |
-| `crates/rushwind-broker-pulsar` | Pulsar 引擎：pulsar-rs 多 topic 生产者 + Shared 消费者，固定订阅名；Manual 结算经 mpsc 回泵（ack_with_id/nack_with_id） |
-| `crates/rushwind-broker-gcpubsub` | Google Cloud Pub/Sub 引擎：v1 REST 手写 reqwest——publish/pull/acknowledge，manual 结算走 ack deadline 清零（零即立即可重投），token 由部署供给与刷新 |
-| `crates/rushwind-broker-sqs` | Amazon SQS 引擎：Query API 手写 reqwest + 手写 SigV4（参考向量钉死签名链）——SendMessage/ReceiveMessage/DeleteMessage/ChangeMessageVisibility，manual 结算 = 删除或可见性归零 |
-| `crates/rushwind-broker-nsq` | NSQ 引擎：nsqd v2 二进制协议手写 tokio（无 SDK）——PUB/SUB/FIN/REQ，Identify 关心跳，Manual 结算 = FIN(成功)/REQ 0(立即重投)，头走 JSON 信封（payload base64） |
-| `crates/rushwind-broker-rocketmq` | RocketMQ 引擎：4.x remoting JSON 序列化模式手写 tokio（无 SDK）——SEND_MESSAGE/PULL_MESSAGE/UPDATE_CONSUMER_OFFSET，结算面 = 队列位移（Auto 逐批提交 / Manual 单批窗口），头走 \u0001/\u0002 properties 串；nameserver 路由不在面内（部署直供 broker 地址） |
-| `crates/rushwind-broker-azuresb` | Azure Service Bus 引擎：实体 HTTP REST 面手写 reqwest + 手写 SAS 签名（固定参考向量钉死签名链，token 或静态密钥两立场）——POST /messages 发送（载荷走体、属性走头、id 走 BrokerProperties 信封）、receive-and-delete / peek-lock 两种接收，Manual = complete/abandon（abandon 即 DeliveryCount++ 重投） |
-| `crates/rushwind-broker-memory` | 进程内参考 broker：精确主题 pub/sub，Manual 结算真实 in-flight 停驻 + REQ 式立即重投——broker 消费方代码的测试替身（语义基线） |
-| `crates/rushwind-workflow` | 工作流契约：上游 Client.Close + Worker.Stop/IsRunning 生命周期 + submit/status/cancel/run 实用面，manifest 不透明 |
-| `crates/rushwind-workflow-memory` | 工作流参考引擎：in-process 状态存储，complete() 驱动相位，worker 轮询至终态（语义基线） |
-| `crates/rushwind-workflow-argo` | Argo Workflows 引擎：Argo Server REST 手写 reqwest——submit(POST manifest)/status(phase 映射)/cancel(terminate)，worker 轮询至终态 |
-| `crates/rushwind-workflow-temporal` | Temporal 引擎：gRPC-gateway HTTP API 手写 reqwest——start/describe/terminate，gRPC 枚举相位映射（TimedOut→Failed），id 由调用方铸造 |
-| `crates/rushwind-workflow-conductor` | Netflix/Orkes Conductor 引擎：服务器 REST API 手写 reqwest——POST /workflow（id 调用方铸造或服务端铸造——conductor 的诚实差异）、GET /workflow/{id} 状态枚举相位映射（PAUSED→Running）、DELETE /workflow/{id} 终止 |
-| `crates/rushwind-broker-rabbitmq` | RabbitMQ 引擎：lapin 上的 AMQP 0-9-1 发布/订阅，走 amq.topic 交换机；AMQP acker/nacker 直挂结算双钩，nack 按 `NackAction` requeue |
-| `crates/rushwind-broker-nats` | NATS 引擎：async-nats 上的 core-NATS 发布/订阅；at-most-once，无 ack 面（文档如实声明） |
-| `crates/rushwind-broker-redis` | Redis 引擎：每 topic 专属订阅连接上的 pub/sub；无确认面（文档如实声明） |
-| `crates/rushwind-broker-mqtt` | MQTT 引擎：rumqttc 上的发布/订阅，重连自动重订阅；PUBACK 挂 ack 钩，nack 钩为"扣住 PUBACK"（MQTT 3.1.1 无 NACK 帧） |
-| `crates/rushwind-broker-stomp` | STOMP 引擎：裸 TCP 上的极简 STOMP 1.2 客户端，对接 RabbitMQ stomp 插件；`ack:client` 订阅，ACK/NACK 帧原生两动作 |
-| `crates/rushwind-transaction` | 分布式事务契约：引擎之上的最小客户端面 |
-| `crates/rushwind-transaction-dtm` | DTM 引擎：DTM HTTP 协议（reqwest）上的 saga / TCC / 二阶段消息 / XA |
-| `crates/rushwind-apalis-postgres` | 任务队列的 Postgres 存储后端（apalis）：SKIP LOCKED 认领、可见性超时、孤儿恢复 |
+| `crates/rushwind-broker` | Messaging contract: the `Broker` / `Subscriber` traits, Message/Event shapes, JSON handler helpers, `AckMode::{Auto, Manual}` and the `Event::settle_with` dual-hook settlement, `NackAction::{Requeue, Drop}`, the `with_error_handler` observation point |
+| `crates/rushwind-broker-kafka` | Kafka engine: per-topic producers + consumer-group subscriptions on samsa, a pure-Rust protocol client (no librdkafka C toolchain); batch offset auto-commit, no ack surface (honestly documented) |
+| `crates/rushwind-broker-pulsar` | Pulsar engine: pulsar-rs multi-topic producers + Shared consumers with a fixed subscription name; Manual settlement rides an mpsc channel back to the pump (ack_with_id/nack_with_id) |
+| `crates/rushwind-broker-gcpubsub` | Google Cloud Pub/Sub engine: v1 REST over hand-written reqwest — publish/pull/acknowledge; Manual settlement via ack deadline zero (zero means immediately redeliverable), token supplied and refreshed by the deployment |
+| `crates/rushwind-broker-sqs` | Amazon SQS engine: Query API over hand-written reqwest + hand-written SigV4 (a frozen reference vector pins the signing chain) — SendMessage/ReceiveMessage/DeleteMessage/ChangeMessageVisibility; Manual settlement = delete or visibility zero |
+| `crates/rushwind-broker-nsq` | NSQ engine: the nsqd v2 binary protocol hand-written on tokio (no SDK) — PUB/SUB/FIN/REQ, Identify turns heartbeats off, Manual settlement = FIN (success) / REQ 0 (immediate requeue), headers as a JSON envelope (payload base64) |
+| `crates/rushwind-broker-rocketmq` | RocketMQ engine: the 4.x remoting JSON serialization mode hand-written on tokio (no SDK) — SEND_MESSAGE/PULL_MESSAGE/UPDATE_CONSUMER_OFFSET; the settlement face = queue offsets (Auto commits per batch / Manual a single-batch window), headers as \u0001/\u0002 property strings; nameserver routing is outside the face (the deployment supplies broker addresses directly) |
+| `crates/rushwind-broker-azuresb` | Azure Service Bus engine: the entity HTTP REST face over hand-written reqwest + hand-written SAS signing (a frozen reference vector pins the signing chain; token or static-key stances) — POST /messages to send (payload in the body, properties in headers, id in the BrokerProperties envelope), receive-and-delete / peek-lock receive modes, Manual = complete/abandon (abandon means DeliveryCount++ and redelivery) |
+| `crates/rushwind-broker-memory` | In-process reference broker: exact-topic pub/sub, Manual settlement with genuine in-flight parking + REQ-style immediate requeue — the test double for broker-consuming code (the semantic baseline) |
+| `crates/rushwind-workflow` | Workflow contract: the upstream `Client.Close` + `Worker.Stop`/`IsRunning` lifecycle + the practical submit/status/cancel/run face, manifest opaque |
+| `crates/rushwind-workflow-memory` | Workflow reference engine: an in-process state store, phases driven by `complete()`, workers poll to a terminal state (semantic baseline) |
+| `crates/rushwind-workflow-argo` | Argo Workflows engine: Argo Server REST over hand-written reqwest — submit (POST manifest) / status (phase mapping) / cancel (terminate), workers poll to a terminal state |
+| `crates/rushwind-workflow-temporal` | Temporal engine: the gRPC-gateway HTTP API over hand-written reqwest — start/describe/terminate, gRPC enum phase mapping (TimedOut→Failed), ids minted by the caller |
+| `crates/rushwind-workflow-conductor` | Netflix/Orkes Conductor engine: the server REST API over hand-written reqwest — POST /workflow (id minted by the caller or by the server — Conductor's honest difference), GET /workflow/{id} status enum phase mapping (PAUSED→Running), DELETE /workflow/{id} to terminate |
+| `crates/rushwind-broker-rabbitmq` | RabbitMQ engine: AMQP 0-9-1 publish/subscribe on lapin over the amq.topic exchange; the AMQP acker/nacker hangs directly off the settlement dual hooks, nack requeues per `NackAction` |
+| `crates/rushwind-broker-nats` | NATS engine: core-NATS publish/subscribe on async-nats; at-most-once, no ack surface (honestly documented) |
+| `crates/rushwind-broker-redis` | Redis engine: pub/sub on a dedicated subscription connection per topic; no acknowledgment surface (honestly documented) |
+| `crates/rushwind-broker-mqtt` | MQTT engine: publish/subscribe on rumqttc with automatic re-subscribe on reconnect; the PUBACK hangs off the ack hook and the nack hook is "withhold the PUBACK" (MQTT 3.1.1 has no NACK frame) |
+| `crates/rushwind-broker-stomp` | STOMP engine: a minimal STOMP 1.2 client over bare TCP, targeting the RabbitMQ stomp plugin; `ack:client` subscriptions, ACK/NACK frames as the two native actions |
+| `crates/rushwind-transaction` | Distributed transaction contract: the minimal client face over engines |
+| `crates/rushwind-transaction-dtm` | DTM engine: saga / TCC / two-phase messaging / XA over the DTM HTTP protocol (reqwest) |
+| `crates/rushwind-apalis-postgres` | The Postgres storage backend for task queues (apalis): SKIP LOCKED claiming, visibility timeouts, orphan recovery |
 
-### 编码域
+### Encoding domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-encoding` | 编码契约：命名注册的 codec 之后的 serde 编解码 |
-| `crates/rushwind-encoding-json` | JSON 引擎：serde_json 入册命名 codec 注册表 |
-| `crates/rushwind-encoding-msgpack` | MessagePack 引擎：rmp-serde |
-| `crates/rushwind-encoding-yaml` | YAML 引擎：serde_yaml |
-| `crates/rushwind-encoding-toml` | TOML 引擎：toml |
-| `crates/rushwind-encoding-cbor` | CBOR 引擎：ciborium |
-| `crates/rushwind-encoding-bson` | BSON 引擎：bson |
-| `crates/rushwind-encoding-xml` | XML 引擎：quick-xml |
-| `crates/rushwind-encoding-proto` | Protobuf 引擎：prost 二进制 proto，作为类型化 sidecar |
+| `crates/rushwind-encoding` | Encoding contract: serde marshaling behind named registered codecs |
+| `crates/rushwind-encoding-json` | JSON engine: serde_json enrolled in the named codec registry |
+| `crates/rushwind-encoding-msgpack` | MessagePack engine: rmp-serde |
+| `crates/rushwind-encoding-yaml` | YAML engine: serde_yaml |
+| `crates/rushwind-encoding-toml` | TOML engine: toml |
+| `crates/rushwind-encoding-cbor` | CBOR engine: ciborium |
+| `crates/rushwind-encoding-bson` | BSON engine: bson |
+| `crates/rushwind-encoding-xml` | XML engine: quick-xml |
+| `crates/rushwind-encoding-proto` | Protobuf engine: prost binary proto as a typed sidecar |
 
-### 脚本域
+### Scripting domain
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-script` | 脚本引擎契约：能力拆分 trait 族（loader / executor / global / function / module / watch 六能力聚合，sandbox / runtime-hook / sync / quota 四能力独立），probe 方法即能力探测面，`ScriptValue` 数据桥，名称键工厂注册表，`EnginePool` / `AutoGrowEnginePool`，`Manager`；源契约 `ScriptSource` / `SignalStream` 与本地载体、组合（memory、file mtime 轮询、静态树 + 前缀、双策略多源聚合、TTL 失效监视缓存、变换链） |
-| `crates/rushwind-script-wasm` | Wasm 引擎：wasmi 纯解释器上的模块实例化与 `_start` 导出调用、标量全局存取、按签名严格编组的导出函数调用、模块扁平化、源码热重载、同步执行面与燃料配额、运行时钩子、沙箱探针；异步宿主函数诚实拒绝（同步解释器无桥） |
-| `crates/rushwind-script-cel` | CEL 引擎：cel-rust 表达式编译与求值，`ScriptValue` 变量桥，map 扁平化为前缀全局变量，同步执行面与运行前钩子 |
-| `crates/rushwind-script-lua` | Lua 引擎：mlua vendored Lua 5.4，标准库白名单沙箱、宿主函数注册、指令配额钩子真中断与事后超时检查、watch 重载 |
-| `crates/rushwind-script-javascript` | JavaScript 引擎：boa 运行于专属 actor 线程（命令通道 + 一次性应答，串行执行），全局/模块/脚本函数桥接、结果数组语义、配额事后检查、内建全局沙箱白名单（未列出者从 realm 删除） |
-| `crates/rushwind-script-starlark` | Starlark 引擎：starlark-rust 方言模块求值、宿主环境注入、脚本函数调用、JSON 序列化值读回、watch 重排队、方言沙箱（`def`/`lambda`/`load` 开关）、同步执行面、tick 配额、运行前钩子 |
-| `crates/rushwind-script-config` | 配置源桥：任意配置域 `Source` 适配为脚本 `ScriptSource`——缺席映射为未找到、错误分类桥（NotWatchable→能力不支持）、信号流直通 |
+| `crates/rushwind-script` | Script engine contract: the capability-split trait family (six aggregated capabilities — loader / executor / global / function / module / watch — plus four independent ones: sandbox / runtime-hook / sync / quota), probe methods as the capability detection surface, the `ScriptValue` data bridge, name-keyed factory registry, `EnginePool` / `AutoGrowEnginePool`, `Manager`; the source contract `ScriptSource` / `SignalStream` with local carriers and compositions (memory, file mtime polling, static tree + prefix, dual-strategy multi-source aggregation, TTL-invalidated watch cache, transform chains) |
+| `crates/rushwind-script-wasm` | Wasm engine: module instantiation and `_start` export invocation on wasmi, a pure interpreter; scalar global access, strictly signature-marshaled export-function calls, flattened modules, reload-on-change, a synchronous execution face with fuel quotas, runtime hooks, and the sandbox probe; async host functions honestly refused (no bridge in a synchronous interpreter) |
+| `crates/rushwind-script-cel` | CEL engine: expression compilation and evaluation on cel-rust, the `ScriptValue` variable bridge, maps flattened into prefixed globals, a synchronous execution face and pre-run hooks |
+| `crates/rushwind-script-lua` | Lua engine: mlua's vendored Lua 5.4, stdlib-whitelist sandbox, host-function registration, instruction-quota hook with true interruption plus post-hoc timeout checks, watch reload |
+| `crates/rushwind-script-javascript` | JavaScript engine: boa on a dedicated actor thread (command channel + one-shot replies, serial execution), global/module/script-function bridging, result-array semantics, post-hoc quota checks, a sandbox allow-list over built-in globals (anything unlisted is deleted from the realm) |
+| `crates/rushwind-script-starlark` | Starlark engine: module evaluation in starlark-rust dialects, host-environment injection, script-function calls, JSON-serialized value readback, watch re-queueing, a dialect sandbox (`def`/`lambda`/`load` switches), a synchronous execution face, tick quotas, pre-run hooks |
+| `crates/rushwind-script-config` | Config-source bridge: any config-domain `Source` adapted as a script `ScriptSource` — absence maps to not-found, error taxonomy bridged (NotWatchable→capability unsupported), signal streams passed through |
 
-### AI 与对象存储域
+### AI and object storage
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-ai` | AI 模型契约：chat 补全 + 流式（含拼装完整的工具调用事件）+ embeddings 三面 trait，对象安全（`Arc<dyn …>` 是部署形状） |
-| `crates/rushwind-ai-openai` | OpenAI 兼容引擎：reqwest 上的 chat / 流式 / embeddings（SSE 工具调用 delta 按 index 拼装），通吃 OpenAI、Qwen、Ollama |
-| `crates/rushwind-oss` | 对象存储契约：S3 兼容存储上的 put/get/delete/list 与 presign，外加 multipart 上传四面（begin/put/complete/abort，部分号 1..=10000、连续组装；presign 仅签名权威引擎可用，缺省 Unsupported） |
-| `crates/rushwind-oss-s3` | S3 引擎：reqwest 上的 SigV4 签名 REST，覆盖 AWS S3 与 MinIO；health_check 是签名 head-bucket 往返 |
-| `crates/rushwind-oss-local` | 本地盘引擎：每 bucket 一实例、目录随 put 物化、缺失读 NotFound、删除幂等、键穿越拒绝；multipart 以暂存目录实现；health_check 物化并探测 bucket 根 |
+| `crates/rushwind-ai` | AI model contract: three trait faces — chat completion + streaming (with fully assembled tool-call events) + embeddings, object-safe (`Arc<dyn …>` is the deployment shape) |
+| `crates/rushwind-ai-openai` | OpenAI-compatible engine: chat / streaming / embeddings over reqwest (SSE tool-call deltas assembled by index), covering OpenAI, Qwen, Ollama |
+| `crates/rushwind-oss` | Object storage contract: put/get/delete/list and presign on S3-compatible storage, plus the four multipart-upload faces (begin/put/complete/abort, part numbers 1..=10000, contiguous assembly; presign available only from signature-authority engines, default Unsupported) |
+| `crates/rushwind-oss-s3` | S3 engine: SigV4-signed REST over reqwest, covering AWS S3 and MinIO; health_check is a signed head-bucket round trip |
+| `crates/rushwind-oss-local` | Local-disk engine: one instance per bucket, directories materialized on put, missing reads are NotFound, idempotent deletes, key-traversal refused; multipart via a staging directory; health_check materializes and probes the bucket root |
 
-### 装配与测试
+### Assembly and testing
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `crates/rushwind-bootstrap` | 配置驱动装配：YAML → 各域引擎（存储/注册中心/认证/鉴权/broker/缓存/熔断/限流/锁/向量检索/工作流/事务/AI/对象存储/指标/配置源/脚本）+ HTTP 服务器（路由包、边缘中间件栈与 CORS、按子树的认证鉴权包装、特性门控的健康与指标挂载）+ cron 传输，全部汇入单一生命周期 |
-| `crates/rushwind-testkit` | 跨适配器一致性测试套件（生命周期/存储/密码/向量/锁，特性门控）——任何传输/引擎必须整套通过 |
+| `crates/rushwind-bootstrap` | Config-driven assembly: YAML → engines of every domain (storage / registry / authn / authz / broker / cache / circuit breaker / rate limit / lock / vector retrieval / workflow / transaction / AI / object storage / metrics / config sources / scripting) + HTTP server (route packages, edge middleware stack and CORS, per-subtree authn/authz wrapping, feature-gated health and metrics mounts) + the cron transport, all funneled into a single lifecycle |
+| `crates/rushwind-testkit` | Cross-adapter conformance suites (lifecycle / storage / password / vector / lock, feature-gated) — any transport or engine must pass the whole suite |
 
-### 示例
+### Examples
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |:---|:---|
-| `examples/multi-server` | 双服务器生命周期演示（级联停机、阶段顺序） |
-| `examples/axum-admin` | axum 适配器演示：健康路由 + 信号驱动的优雅停机 |
-| `examples/ws-gateway` | WS 网关演示：门拒绝 + 会话上限 + 生命周期级联的会话关闭 |
-| `examples/quic-gateway` | QUIC 网关演示：环回门 + 会话上限 + 握手截止 + 端点级联关闭 |
-| `examples/mqtt-ingest` | MQTT 消费演示：对接外部 broker，信号驱动的干净退出 |
-| `examples/bootstrap-demo` | 装配演示：一份 YAML + memory 引擎工厂 + 路由包，起完整服务 |
-| `examples/storage-basics` | 同一段 Repository 代码跑内存与 SQLite 双引擎，输出逐行一致 |
-| `examples/storage-json-filter` | JSON/regex 过滤面演示：ARRAY_CONTAINS/JSON_CONTAINS/json_path 双引擎结果一致，REGEXP 在内存引擎命中、在 SQLite 如实拒绝（无 regexp 函数——拒绝而非静默收窄） |
-| `examples/vector-multi-engine` | 向量检索演示：同一段检索代码跑内存 + qdrant/milvus/weaviate/neo4j 四外部引擎（各自 `VECTOR_*_URL` 环境变量启用） |
-| `examples/broker-manual-ack` | `AckMode::Manual` 端到端演示（MQTT）：well-formed 消息 ack、毒 payload nack 重投、错误观察点不杀订阅 |
-| `examples/oss-multipart` | 分片上传演示：乱序部分按部分号组装、abort 零残留、S3 半场铸 presigned GET 免凭据拉取 |
-| `examples/apalis-postgres-demo` | 任务队列演示：Postgres 存储上的投递/调度/消费全程（认领、重试退避、死信、孤儿恢复） |
+| `examples/multi-server` | Two-server lifecycle demo (cascading shutdown, phase ordering) |
+| `examples/axum-admin` | axum adapter demo: health routes + signal-driven graceful shutdown |
+| `examples/ws-gateway` | WS gateway demo: gate refusal + session cap + lifecycle-cascaded session close |
+| `examples/quic-gateway` | QUIC gateway demo: loopback gate + session cap + handshake deadline + endpoint-cascaded close |
+| `examples/mqtt-ingest` | MQTT consumption demo: against an external broker, signal-driven clean exit |
+| `examples/bootstrap-demo` | Assembly demo: one YAML + memory engine factories + a route package, a full service up |
+| `examples/storage-basics` | The same Repository code over memory and SQLite engines, line-for-line identical output |
+| `examples/storage-json-filter` | JSON/regex filter-face demo: ARRAY_CONTAINS/JSON_CONTAINS/json_path with identical results across both engines; REGEXP hits on the memory engine and is honestly refused on SQLite (no regexp function — refusal, not silent narrowing) |
+| `examples/vector-multi-engine` | Vector retrieval demo: one search code path over memory + the four external engines qdrant/milvus/weaviate/neo4j (each enabled by its `VECTOR_*_URL` env) |
+| `examples/broker-manual-ack` | `AckMode::Manual` end to end (MQTT): json_handler acks the well-formed, the poison payload nacks requeue, `with_error_handler` observes without killing the subscription |
+| `examples/oss-multipart` | Multipart upload demo: out-of-order parts assemble by part number, abort leaves nothing, the S3 half mints a presigned GET fetched credential-free |
+| `examples/apalis-postgres-demo` | Task queue demo: the full deliver/schedule/consume cycle on Postgres storage (claiming, retry backoff, dead letters, orphan recovery) |
 
-## 生命周期
+## Lifecycle
 
 ```text
-┌─ 启动：全部 Server 并发运行 ────────────────────────────┐
-│  触发集合：OS 信号 / 内部 stop() / 外部信号 / 任一 Server 退出 │
-└────────────────────────┬──────────────────────────┘
-                         ▼
-        阶段 2：before 钩子（顺序执行，各自独立预算）
-                         ▼
-        阶段 3：全部 Server.stop 并发执行（各自独立预算，panic 隔离）
-                         ▼
-        阶段 4：after 钩子（顺序执行，各自独立预算）
-                         ▼
-        终局：outcome() / subscribe_done() 对外可观察
+┌─ Startup: every Server runs concurrently ─────────────────────────┐
+│  Trigger set: OS signals / internal stop() / external signals /    │
+│               any Server exiting                                   │
+└────────────────────────────┬──────────────────────────────────────┘
+                             ▼
+        Phase 2: before hooks (in order, each with its own budget)
+                             ▼
+        Phase 3: every Server.stop runs concurrently (own budget, panic isolation)
+                             ▼
+        Phase 4: after hooks (in order, each with its own budget)
+                             ▼
+        Outcome: observable via outcome() / subscribe_done()
 ```
 
-每一阶段的预算都在**该阶段开始的时刻**现取现造，绝不继承自更早的上下文。忽略停机信号的 Server 在排水截止时被**丢弃**（Rust 的 drop 即取消），挂死的 `stop()` 被截止切断并记录 `Timeout`。规范细节见 [docs/architecture.md](./docs/architecture.md)。
+Every phase's budget is minted fresh **at the moment that phase begins**, never inherited from earlier context. A Server that ignores the stop signal is **dropped** at the drain deadline (Rust's drop is cancellation); a hung `stop()` is cut off by the deadline and recorded as `Timeout`. Normative details in [docs/architecture.md](./docs/architecture.md) (Chinese).
 
-## 文档与教程
+## Docs and tutorials
 
-| 文档 | 内容 |
+| Document | Content |
 |:---|:---|
-| [docs/architecture.md](./docs/architecture.md) | 架构与契约语义规范：预算、停机映射、一致性套件用例清单 |
-| [docs/http-edge.md](./docs/http-edge.md) | HTTP 边缘与中间件栈设计 |
-| [docs/logging.md](./docs/logging.md) | 日志子系统：订阅者骨架、sink 插件契约、bootstrap features、生命周期与失败语义 |
-| [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC 会话中间件契约 |
-| [docs/security-authn-authz.md](./docs/security-authn-authz.md) | 认证/鉴权层契约与威胁面速记 |
-| [docs/threat-model.md](./docs/threat-model.md) | 威胁模型 |
-| [docs/tutorials](./docs/tutorials/README.md) | 14 章系列教程：生命周期 → 装配与配置 → 存储契约 → 查询语法 → HTTP 服务栈 → 认证鉴权 → 消息 → 缓存 → 注册发现与韧性 → 可观测 → 脚本 → 多协议传输 → 测试 → 工作流 |
+| [docs/architecture.md](./docs/architecture.md) | Architecture and contract semantics: budgets, shutdown mapping, conformance-suite case inventory (Chinese) |
+| [docs/http-edge.md](./docs/http-edge.md) | HTTP edge and middleware stack design (Chinese) |
+| [docs/logging.md](./docs/logging.md) | Logging subsystem: subscriber skeleton, sink plugin contract, bootstrap features, lifecycle and failure semantics (Chinese) |
+| [docs/session-middleware.md](./docs/session-middleware.md) | WS/QUIC session middleware contract (Chinese) |
+| [docs/security-authn-authz.md](./docs/security-authn-authz.md) | Authn/authz layer contracts and threat-surface notes (Chinese) |
+| [docs/threat-model.md](./docs/threat-model.md) | Threat model (Chinese) |
+| [docs/tutorials](./docs/tutorials/README.md) | The 14-chapter tutorial series: lifecycle → assembly & config → storage contract → query syntax → HTTP stack → authn/authz → messaging → cache → registry & resilience → observability → scripting → transports → testing → workflow (Chinese) |
 
-## 给适配器作者
+## For adapter authors
 
-新传输 = 实现 `Server` + 过一致性套件，两件事：
+A new transport = implement `Server` + pass the conformance suite. Two things:
 
 ```rust
-// crates/rushwind-transport-<你的栈>/tests/conformance.rs
+// crates/rushwind-transport-<your stack>/tests/conformance.rs
 rushwind_testkit::rushwind_conformance_suite!(crate::your_server_factory);
 ```
 
-新存储引擎同理 = 实现 `Repository` + 过存储套件：
+A new storage engine likewise = implement `Repository` + pass the storage suite:
 
 ```rust
-// crates/rushwind-storage-<你的引擎>/tests/conformance.rs
+// crates/rushwind-storage-<your engine>/tests/conformance.rs
 rushwind_testkit::rushwind_storage_conformance_suite!(crate::fresh_repo);
 ```
 
-`cargo test` 全绿即合规。契约语义与套件用例清单见 [docs/architecture.md](./docs/architecture.md)，贡献流程见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+A green `cargo test` is the definition of conformant. Contract semantics and the suite case inventory are in [docs/architecture.md](./docs/architecture.md); the contribution process is in [CONTRIBUTING.md](./CONTRIBUTING.md) (Chinese).
 
-## 安全
+## Security
 
-- 恶意的 `stop()` 拖不死进程：每个阶段有硬预算
-- 服务器 panic 被隔离为记录，绝不跳过兄弟服务器的清理
-- 漏洞报告流程见 [SECURITY.md](./SECURITY.md)，威胁模型见 [docs/threat-model.md](./docs/threat-model.md)，认证/鉴权层契约与威胁面速记见 [docs/security-authn-authz.md](./docs/security-authn-authz.md)
+- A malicious `stop()` cannot wedge the process: every phase has a hard budget
+- Server panics are isolated into records; sibling servers' cleanup is never skipped
+- Vulnerability reporting in [SECURITY.md](./SECURITY.md), the threat model in [docs/threat-model.md](./docs/threat-model.md), authn/authz contracts and threat-surface notes in [docs/security-authn-authz.md](./docs/security-authn-authz.md)
 
-## 许可
+## License
 
 [MIT License](./LICENSE)
 
 <div align="center">
 
-**其疾如风。**——《孙子兵法 · 军争篇》
+**"Swift as the wind."** — Sun Tzu, *The Art of War* (「其疾如風」)
 
 </div>
