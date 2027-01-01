@@ -4,7 +4,7 @@
 
 # RushWind · 疾风
 
-[English](./README.md) | **中文** | [日本語](./README_ja.md)
+**Rust 微服务框架——框架核心与全套插件，一个仓库。**
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.81+-DEA584?logo=rust)](https://www.rust-lang.org/)
@@ -12,7 +12,7 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-2EA043)](https://github.com/tx7do/rushwind/pulls)
 [![CI](https://github.com/tx7do/rushwind/actions/workflows/ci.yml/badge.svg)](https://github.com/tx7do/rushwind/actions/workflows/ci.yml)
 
-**Rust 微服务框架——框架核心与全套插件，一个仓库。**
+[English](./README.md) | **中文** | [日本語](./README_ja.md)
 
 </div>
 

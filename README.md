@@ -4,7 +4,7 @@
 
 # RushWind · 疾风
 
-**English** | [中文](./README_cn.md) | [日本語](./README_ja.md)
+**The Rust microservice framework — core and the full plugin fleet, in one repository.**
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.81+-DEA584?logo=rust)](https://www.rust-lang.org/)
@@ -12,7 +12,7 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-2EA043)](https://github.com/tx7do/rushwind/pulls)
 [![CI](https://github.com/tx7do/rushwind/actions/workflows/ci.yml/badge.svg)](https://github.com/tx7do/rushwind/actions/workflows/ci.yml)
 
-**The Rust microservice framework — core and the full plugin fleet, in one repository.**
+**English** | [中文](./README_cn.md) | [日本語](./README_ja.md)
 
 </div>
 
