@@ -8575,6 +8575,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rushwind-storage-seaorm-privacy"
+version = "0.0.1"
+dependencies = [
+ "rushwind-storage",
+ "sea-orm",
+ "tokio",
+]
+
+[[package]]
 name = "rushwind-storage-seaorm-support"
 version = "0.0.1"
 dependencies = [
